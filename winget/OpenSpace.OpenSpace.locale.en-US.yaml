@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+PackageIdentifier: OpenSpace.OpenSpace
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: Open Space Contributors
+PublisherUrl: https://github.com/open-space/open-space
+PublisherSupportUrl: https://github.com/open-space/open-space/issues
+PackageName: Open Space
+PackageUrl: https://github.com/open-space/open-space
+License: Apache-2.0
+LicenseUrl: https://github.com/open-space/open-space/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Open Space Contributors
+ShortDescription: Free, open-source Windows desktop app that lets your Google, ChatGPT, or Claude official agent operate Windows safely via MCP.
+Description: Open Space launches each provider's unmodified official agent (agy acp, codex app-server, or Claude Code) without API keys or token reuse, and exposes a supervised MCP server for screen capture, mouse, keyboard, and UI Automation.
+Tags:
+  - ai
+  - agent
+  - mcp
+  - automation
+  - winui
+  - windows
+ManifestType: defaultLocale
+ManifestVersion: 1.9.0

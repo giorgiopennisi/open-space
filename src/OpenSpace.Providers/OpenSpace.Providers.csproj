@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>OpenSpace.Providers</RootNamespace>
+    <AssemblyName>OpenSpace.Providers</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenSpace.Safety\OpenSpace.Safety.csproj" />
+  </ItemGroup>
+</Project>

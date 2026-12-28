@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="OpenSpace.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Open Space">
+    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Persistent Top Bar: Provider, Model, Step/Token quota, and Global STOP -->
+        <Border
+            Grid.Row="0"
+            Padding="14,10"
+            BorderThickness="0,0,0,1"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource LayerFillColorDefaultBrush}">
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="Open Space" FontWeight="Bold" FontSize="18" VerticalAlignment="Center" />
+                    <TextBlock x:Name="StatusText" Text="Pronto" Opacity="0.75" VerticalAlignment="Center" FontSize="12" />
+                </StackPanel>
+
+                <ComboBox
+                    x:Name="TopProviderCombo"
+                    Grid.Column="1"
+                    MinWidth="190"
+                    SelectionChanged="TopProviderCombo_SelectionChanged" />
+
+                <ComboBox
+                    x:Name="TopModelCombo"
+                    Grid.Column="2"
+                    MinWidth="180"
+                    DisplayMemberPath="DisplayName"
+                    SelectedValuePath="Id" />
+
+                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                    <TextBlock x:Name="StepsBadgeText" Text="Passi: 0/20" VerticalAlignment="Center" FontWeight="SemiBold" />
+                    <TextBlock x:Name="TokensBadgeText" Text="Token: 0" VerticalAlignment="Center" Opacity="0.8" />
+                </StackPanel>
+
+                <Button
+                    x:Name="EmergencyStopButton"
+                    Grid.Column="5"
+                    Content="STOP (Ctrl+Alt+S)"
+                    Click="EmergencyStopButton_Click"
+                    Background="#C42B1C"
+                    Foreground="#FFFFFF"
+                    FontWeight="Bold"
+                    Padding="14,6"
+                    CornerRadius="6" />
+            </Grid>
+        </Border>
+
+        <!-- Admin Elevation Warning Banner -->
+        <InfoBar
+            x:Name="AdminWarningBar"
+            Grid.Row="1"
+            Severity="Error"
+            IsOpen="False"
+            IsClosable="False"
+            Margin="12,8,12,0" />
+
+        <!-- Persistent Capture Active Banner -->
+        <InfoBar
+            x:Name="CaptureActiveBar"
+            Grid.Row="2"
+            Severity="Warning"
+            IsOpen="False"
+            IsClosable="False"
+            Margin="12,8,12,0" />
+
+        <!-- Main Navigation -->
+        <NavigationView
+            x:Name="NavView"
+            Grid.Row="3"
+            PaneDisplayMode="Left"
+            IsBackButtonVisible="Collapsed"
+            IsSettingsVisible="False"
+            OpenPaneLength="190"
+            SelectionChanged="NavView_SelectionChanged">
+            <NavigationView.MenuItems>
+                <NavigationViewItem x:Name="NavChat" Content="Chat" Tag="chat" Icon="Message" IsSelected="True" />
+                <NavigationViewItem x:Name="NavAccounts" Content="Account" Tag="accounts" Icon="People" />
+                <NavigationViewItem x:Name="NavScreen" Content="Schermo" Tag="screen" Icon="Video" />
+                <NavigationViewItem x:Name="NavSafety" Content="Sicurezza" Tag="safety" Icon="Permissions" />
+                <NavigationViewItem x:Name="NavLog" Content="Registro" Tag="log" Icon="Document" />
+                <NavigationViewItem x:Name="NavSettings" Content="Impostazioni" Tag="settings" Icon="Setting" />
+            </NavigationView.MenuItems>
+
+            <Grid Padding="18">
+                <!-- PAGE 1: CHAT -->
+                <Grid x:Name="ChatPage" Visibility="Visible" RowSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <ListView
+                        x:Name="ChatListView"
+                        Grid.Row="0"
+                        SelectionMode="None">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Border
+                                    Padding="12,8"
+                                    Margin="0,0,0,8"
+                                    CornerRadius="8"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1">
+                                    <StackPanel Spacing="4">
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <TextBlock Text="{Binding RoleLabel}" FontWeight="SemiBold" FontSize="12" />
+                                            <TextBlock Text="{Binding TimestampText}" Opacity="0.6" FontSize="11" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding Text}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+
+                    <!-- Live Correction / Steering Bar -->
+                    <Grid Grid.Row="1" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            x:Name="SteerBox"
+                            Grid.Column="0"
+                            PlaceholderText="Invia una correzione mentre l'agente lavora..." />
+                        <Button
+                            x:Name="SteerButton"
+                            Grid.Column="1"
+                            Content="Correggi ora"
+                            Click="SteerButton_Click" />
+                    </Grid>
+
+                    <!-- Main Prompt & Voice Bar -->
+                    <Grid Grid.Row="2" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox
+                            x:Name="PromptBox"
+                            Grid.Column="0"
+                            AcceptsReturn="False"
+                            PlaceholderText="Scrivi cosa vuoi far fare sul PC (o usa Dettatura)..."
+                            KeyDown="PromptBox_KeyDown" />
+                        <Button
+                            x:Name="VoiceButton"
+                            Grid.Column="1"
+                            Content="Detta"
+                            Click="VoiceButton_Click" />
+                        <Button
+                            x:Name="SendButton"
+                            Grid.Column="2"
+                            Content="Invia"
+                            Style="{StaticResource AccentButtonStyle}"
+                            Click="SendButton_Click" />
+                    </Grid>
+                </Grid>
+
+                <!-- PAGE 2: ACCOUNTS -->
+                <ScrollViewer x:Name="AccountsPage" Visibility="Collapsed">
+                    <StackPanel Spacing="16" MaxWidth="820">
+                        <!-- Google Antigravity -->
+                        <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Google — Antigravity (agy acp)" FontWeight="SemiBold" FontSize="16" />
+                                <TextBlock x:Name="GoogleStatusText" Text="Non verificato" TextWrapping="Wrap" Opacity="0.85" />
+                                <TextBlock x:Name="GoogleInstallText" TextWrapping="Wrap" FontSize="12" Opacity="0.7" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="GoogleDetectButton" Content="Trova programma ufficiale" Click="GoogleDetectButton_Click" />
+                                    <Button x:Name="GoogleLoginButton" Content="Accedi con Google" Style="{StaticResource AccentButtonStyle}" Click="GoogleLoginButton_Click" />
+                                    <Button x:Name="GoogleModelsButton" Content="Aggiorna modelli" Click="GoogleModelsButton_Click" />
+                                </StackPanel>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <PasswordBox
+                                        x:Name="GoogleCodeBox"
+                                        Grid.Column="0"
+                                        PlaceholderText="Incolla qui il codice mostrato nel browser dopo l'accesso Google" />
+                                    <Button
+                                        x:Name="GoogleSubmitCodeButton"
+                                        Grid.Column="1"
+                                        Content="Invia codice ad agy"
+                                        Click="GoogleSubmitCodeButton_Click" />
+                                </Grid>
+                                <ToggleSwitch
+                                    x:Name="DisableAgyTelemetrySwitch"
+                                    IsOn="True"
+                                    Toggled="DisableAgyTelemetrySwitch_Toggled"
+                                    Header="Disattiva telemetria/interazioni su agy (--disable-telemetry)" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- ChatGPT Codex -->
+                        <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="ChatGPT — Codex (codex app-server)" FontWeight="SemiBold" FontSize="16" />
+                                <TextBlock x:Name="CodexStatusText" Text="Non verificato" TextWrapping="Wrap" Opacity="0.85" />
+                                <TextBlock x:Name="CodexInstallText" TextWrapping="Wrap" FontSize="12" Opacity="0.7" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="CodexDetectButton" Content="Trova programma ufficiale" Click="CodexDetectButton_Click" />
+                                    <Button x:Name="CodexLoginButton" Content="Accedi con ChatGPT" Click="CodexLoginButton_Click" />
+                                    <Button x:Name="CodexModelsButton" Content="Aggiorna modelli" Click="CodexModelsButton_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Claude Code (compliance-gated, NO custom Claude.ai login) -->
+                        <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Claude — Claude Code CLI (non modificato)" FontWeight="SemiBold" FontSize="16" />
+                                <TextBlock x:Name="ClaudeStatusText" Text="Disabilitato fino al consenso conformità Anthropic" TextWrapping="Wrap" Opacity="0.85" />
+                                <TextBlock x:Name="ClaudeInstallText" TextWrapping="Wrap" FontSize="12" Opacity="0.7" />
+                                <CheckBox
+                                    x:Name="ClaudeComplianceCheckBox"
+                                    Checked="ClaudeComplianceCheckBox_Changed"
+                                    Unchecked="ClaudeComplianceCheckBox_Changed"
+                                    Content="Ho verificato i termini Anthropic: usa Claude Code ufficiale non modificato (nessun login Claude.ai proprio)" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="ClaudeCheckButton" Content="Verifica Claude Code" Click="ClaudeCheckButton_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- PAGE 3: SCREEN CAPTURE -->
+                <ScrollViewer x:Name="ScreenPage" Visibility="Collapsed">
+                    <StackPanel Spacing="16" MaxWidth="760">
+                        <InfoBar
+                            x:Name="ScreenPrivacyNotice"
+                            Severity="Informational"
+                            IsOpen="True"
+                            IsClosable="False" />
+                        <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="12">
+                                <TextBlock x:Name="ScreenStatusText" Text="Cattura schermo spenta" FontWeight="SemiBold" FontSize="16" />
+                                <ComboBox x:Name="CaptureTargetCombo" HorizontalAlignment="Stretch" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="RefreshTargetsButton" Content="Aggiorna schermi/finestre" Click="RefreshTargetsButton_Click" />
+                                    <Button x:Name="ToggleCaptureButton" Content="Consenti cattura schermo" Style="{StaticResource AccentButtonStyle}" Click="ToggleCaptureButton_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- PAGE 4: SAFETY -->
+                <ScrollViewer x:Name="SafetyPage" Visibility="Collapsed">
+                    <StackPanel Spacing="16" MaxWidth="780">
+                        <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="12">
+                                <TextBlock x:Name="ElevationStatusText" FontWeight="SemiBold" />
+                                <TextBlock x:Name="VmTipText" Opacity="0.8" TextWrapping="Wrap" />
+                                <TextBlock x:Name="SafetyModeLabel" Text="Modalità sicurezza" FontWeight="SemiBold" />
+                                <ComboBox x:Name="SafetyModeCombo" MinWidth="300" SelectionChanged="SafetyModeCombo_SelectionChanged" />
+                                <NumberBox
+                                    x:Name="MaxStepsBox"
+                                    Header="Limite massimo di passi"
+                                    Minimum="1"
+                                    Maximum="500"
+                                    SpinButtonPlacementMode="Inline"
+                                    Value="20"
+                                    ValueChanged="MaxStepsBox_ValueChanged"
+                                    MaxWidth="260"
+                                    HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="10">
+                                <TextBlock x:Name="BlockedAppsLabel" Text="App vietate" FontWeight="SemiBold" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="ExtraBlockedAppBox" Grid.Column="0" PlaceholderText="es. miaappbanca.exe" />
+                                    <Button x:Name="AddBlockedAppButton" Grid.Column="1" Content="+" Click="AddBlockedAppButton_Click" />
+                                </Grid>
+                                <TextBox
+                                    x:Name="BlockedAppsTextBox"
+                                    IsReadOnly="True"
+                                    AcceptsReturn="True"
+                                    TextWrapping="Wrap"
+                                    Height="180" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- PAGE 5: ACTION LOG -->
+                <Grid x:Name="LogPage" Visibility="Collapsed" RowSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="RefreshLogButton" Content="Aggiorna" Click="RefreshLogButton_Click" />
+                        <Button x:Name="ExportLogButton" Content="Esporta registro" Click="ExportLogButton_Click" />
+                        <Button x:Name="ClearLogButton" Content="Svuota registro" Click="ClearLogButton_Click" />
+                        <TextBlock x:Name="LogPathText" VerticalAlignment="Center" Opacity="0.7" FontSize="12" />
+                    </StackPanel>
+                    <TextBox
+                        x:Name="LogReportTextBox"
+                        Grid.Row="1"
+                        IsReadOnly="True"
+                        AcceptsReturn="True"
+                        TextWrapping="NoWrap"
+                        FontFamily="Consolas"
+                        ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                        ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                </Grid>
+
+                <!-- PAGE 6: SETTINGS -->
+                <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed">
+                    <StackPanel Spacing="16" MaxWidth="680">
+                        <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <StackPanel Spacing="12">
+                                <TextBlock x:Name="LanguageLabel" Text="Lingua" FontWeight="SemiBold" />
+                                <ComboBox x:Name="LanguageCombo" MinWidth="220" SelectionChanged="LanguageCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Italiano" Tag="it" />
+                                    <ComboBoxItem Content="English" Tag="en" />
+                                </ComboBox>
+                                <TextBlock x:Name="HotkeyStatusText" Opacity="0.8" TextWrapping="Wrap" />
+                                <TextBlock x:Name="McpPathStatusText" Opacity="0.8" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </NavigationView>
+    </Grid>
+</Window>
