@@ -1,26 +1,28 @@
-name: Release
+name: Publish Open Space v1.0.0
 
 on:
   push:
-    tags:
-      - "v*"
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Version without leading v (e.g. 1.0.0)"
-        required: true
-        default: "1.0.0"
+    branches:
+      - "release/v1.0.0"
+    paths:
+      - ".github/workflows/release.yml"
 
 permissions:
   contents: write
 
+concurrency:
+  group: publish-open-space-v1-0-0
+  cancel-in-progress: false
+
 jobs:
   package-and-release:
     runs-on: windows-latest
-
     steps:
-      - name: Checkout repository
+      - name: Checkout the verified main commit
         uses: actions/checkout@v4
+        with:
+          ref: 251811d2274b63d82a2541aa53e063031998f4b8
+          persist-credentials: false
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -29,20 +31,9 @@ jobs:
 
       - name: Resolve version
         id: ver
-        env:
-          REQUESTED_VERSION: ${{ github.event.inputs.version }}
-          REF_NAME: ${{ github.ref_name }}
         shell: pwsh
         run: |
-          if ($env:REQUESTED_VERSION -ne "") {
-            $v = $env:REQUESTED_VERSION
-          } else {
-            $v = $env:REF_NAME.TrimStart('v')
-          }
-          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)*$') {
-            throw "Invalid release version"
-          }
-          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=1.0.0" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Run test suite
         run: dotnet test tests/OpenSpace.Tests/OpenSpace.Tests.csproj -c Release
@@ -125,23 +116,61 @@ jobs:
             "$hash  $($_.Name)"
           } | Set-Content -Path "artifacts/SHA256SUMS.txt" -Encoding utf8
 
-      - name: Upload test packages (manual branch run only)
-        if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
-        with:
-          name: OpenSpace-test-packages
-          path: |
-            artifacts/OpenSpace-Setup-*.exe
-            artifacts/OpenSpace-*-win-x64-portable.zip
-            artifacts/SHA256SUMS.txt
-          if-no-files-found: error
+      - name: Smoke test the installer and uninstaller
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path -LiteralPath "artifacts/OpenSpace-Setup-1.0.0-x64.exe").Path
+          $installDir = Join-Path $env:RUNNER_TEMP "OpenSpaceReleaseSmoke"
+          $install = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',("/DIR=`"$installDir`"")) -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exit code: $($install.ExitCode)" }
+          foreach ($exe in @("OpenSpace.App.exe", "mcp/OpenSpace.Mcp.exe", "unins000.exe")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installDir $exe) -PathType Leaf)) { throw "Install smoke test missing: $exe" }
+          }
+          $uninstall = Start-Process -FilePath (Join-Path $installDir "unins000.exe") -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exit code: $($uninstall.ExitCode)" }
+          if (Test-Path -LiteralPath (Join-Path $installDir "OpenSpace.App.exe")) { throw "App executable remains after uninstall" }
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/OpenSpace-Setup-*.exe
-            artifacts/OpenSpace-*-win-x64-portable.zip
-            artifacts/SHA256SUMS.txt
-          generate_release_notes: true
+      - name: Prepare release notes and verify package hashes
+        shell: pwsh
+        run: |
+          $setup = "artifacts/OpenSpace-Setup-1.0.0-x64.exe"
+          $portable = "artifacts/OpenSpace-1.0.0-win-x64-portable.zip"
+          $signature = (Get-AuthenticodeSignature -FilePath $setup).Status
+          if ($signature -eq 'Valid') {
+            $signingNote = 'Installer con firma Authenticode valida / Authenticode signature verified.'
+          } elseif ($signature -eq 'NotSigned') {
+            $signingNote = 'Installer non firmato (certificato non configurato); Windows potrebbe mostrare un avviso SmartScreen. / Installer unsigned; Windows may show a SmartScreen warning.'
+          } else {
+            throw "Unexpected installer signature status: $signature"
+          }
+          foreach ($package in @($setup, $portable)) {
+            if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw "Missing release asset: $package" }
+            $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+            $expected = "$hash  $([IO.Path]::GetFileName($package))"
+            if (-not ((Get-Content -LiteralPath "artifacts/SHA256SUMS.txt") -contains $expected)) { throw "Hash mismatch: $package" }
+          }
+          @(
+            '# Open Space v1.0.0',
+            '',
+            'Prima release Windows x64 / Initial Windows x64 release.',
+            '',
+            '- Installer Inno Setup e archivio portatile ZIP.',
+            '- SHA256SUMS.txt: checksum degli asset.',
+            "- $signingNote",
+            '- Build, test automatici e installazione/disinstallazione silenziosa verificati sul runner Windows. Login provider e utilizzo interattivo non verificati da questa pipeline.',
+            '',
+            'Open Space usa i client ufficiali dei provider, installati separatamente. La modalita supervisionata e il gate Claude Code restano quelli del progetto. Leggere la documentazione prima dell''uso.'
+          ) | Set-Content -LiteralPath "artifacts/RELEASE_NOTES.md" -Encoding utf8
+
+      - name: Publish only the authorised v1.0.0 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $existing = git ls-remote --tags origin refs/tags/v1.0.0
+          if ($LASTEXITCODE -ne 0) { throw "Tag existence check failed" }
+          if ($existing) { throw "v1.0.0 already exists; refusing to overwrite" }
+          gh release create v1.0.0 "artifacts/OpenSpace-Setup-1.0.0-x64.exe" "artifacts/OpenSpace-1.0.0-win-x64-portable.zip" "artifacts/SHA256SUMS.txt" --repo "${{ github.repository }}" --target "251811d2274b63d82a2541aa53e063031998f4b8" --title "Open Space v1.0.0" --notes-file "artifacts/RELEASE_NOTES.md"
+          if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }
+          gh release view v1.0.0 --repo "${{ github.repository }}" --json url,tagName,isDraft,assets
+          if ($LASTEXITCODE -ne 0) { throw "Release verification failed" }
