@@ -100,15 +100,7 @@ public sealed partial class MainWindow : Window
 
     private void PopulateStaticControls()
     {
-        TopProviderCombo.ItemsSource = new[]
-        {
-            new { Kind = ProviderKind.GoogleAntigravity, Label = "Google (agy acp)" },
-            new { Kind = ProviderKind.CodexAppServer, Label = "ChatGPT (codex)" },
-            new { Kind = ProviderKind.ClaudeCode, Label = "Claude (claude CLI)" }
-        };
-        TopProviderCombo.DisplayMemberPath = "Label";
-        TopProviderCombo.SelectedValuePath = "Kind";
-        TopProviderCombo.SelectedValue = _settings.PreferredProvider;
+        SelectProvider(_settings.PreferredProvider);
 
         MaxStepsBox.Value = _settings.MaxSteps;
         DisableAgyTelemetrySwitch.IsOn = _settings.DisableAgyTelemetry;
@@ -202,9 +194,17 @@ public sealed partial class MainWindow : Window
             RefreshLogView();
     }
 
+    private void SelectProvider(ProviderKind kind)
+    {
+        var tag = kind.ToString();
+        TopProviderCombo.SelectedItem = TopProviderCombo.Items.OfType<ComboBoxItem>()
+            .First(item => item.Tag is string choice && choice == tag);
+    }
+
     private async void TopProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_isInitializing || _isClosing || TopProviderCombo.SelectedValue is not ProviderKind kind || kind == _orchestrator.ActiveKind)
+        if (_isInitializing || _isClosing || TopProviderCombo.SelectedItem is not ComboBoxItem { Tag: string tag } ||
+            !Enum.TryParse<ProviderKind>(tag, out var kind) || kind == _orchestrator.ActiveKind)
             return;
 
         _sessionChanges++;
@@ -220,7 +220,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            TopProviderCombo.SelectedValue = _orchestrator.ActiveKind;
+            SelectProvider(_orchestrator.ActiveKind);
             AddMessage("Error", ex.Message, "#C42B1C");
         }
         finally

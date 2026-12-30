@@ -38,7 +38,11 @@
                     x:Name="TopProviderCombo"
                     Grid.Column="1"
                     MinWidth="190"
-                    SelectionChanged="TopProviderCombo_SelectionChanged" />
+                    SelectionChanged="TopProviderCombo_SelectionChanged">
+                    <ComboBoxItem Content="Google (agy acp)" Tag="GoogleAntigravity" />
+                    <ComboBoxItem Content="ChatGPT (codex)" Tag="CodexAppServer" />
+                    <ComboBoxItem Content="Claude (claude CLI)" Tag="ClaudeCode" />
+                </ComboBox>
 
                 <ComboBox
                     x:Name="TopModelCombo"
