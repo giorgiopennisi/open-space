@@ -43,6 +43,8 @@ open-space/
 
 ## Avvio rapido
 
+L'installer e lo ZIP portatile per Windows x64 sono disponibili nella [release più recente](https://github.com/giorgiopennisi/open-space/releases/latest).
+
 ```powershell
 # Compila l'intera soluzione (richiede .NET 10 SDK su Windows 10/11 x64)
 dotnet build OpenSpace.sln -c Release

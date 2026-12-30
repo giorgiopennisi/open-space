@@ -60,7 +60,7 @@ public sealed class McpToolDispatcher
             ["serverInfo"] = new JsonObject
             {
                 ["name"] = "open-space-mcp",
-                ["version"] = "1.0.0"
+                ["version"] = typeof(McpToolDispatcher).Assembly.GetName().Version!.ToString(3)
             },
             ["instructions"] =
                 "Open Space Windows computer-use MCP server. " +
@@ -211,7 +211,7 @@ public sealed class McpToolDispatcher
         var windows = _capture.ListWindows().Select(w => new
         {
             w.Hwnd,
-            Title = w.IsBlocked ? "[BLOCKED_APP_TITLE_REDACTED]" : w.Title,
+            Title = w.IsBlocked || w.IsElevated ? "[BLOCKED_APP_TITLE_REDACTED]" : w.Title,
             w.ProcessName,
             w.Left, w.Top, w.Width, w.Height,
             w.IsElevated, w.IsBlocked, w.BlockReason
@@ -235,7 +235,7 @@ public sealed class McpToolDispatcher
         var windows = _capture.ListWindows().Select(w => new
         {
             w.Hwnd,
-            Title = w.IsBlocked ? "[BLOCKED_APP_TITLE_REDACTED]" : w.Title,
+            Title = w.IsBlocked || w.IsElevated ? "[BLOCKED_APP_TITLE_REDACTED]" : w.Title,
             w.ProcessName,
             w.Left, w.Top, w.Width, w.Height,
             w.IsElevated, w.IsBlocked, w.BlockReason
@@ -268,14 +268,18 @@ public sealed class McpToolDispatcher
         if (_options.AllowedWindowHwnd.HasValue)
         {
             var winInfo = _capture.GetWindowInfo((nint)_options.AllowedWindowHwnd.Value);
-            if (winInfo is not null && (winInfo.IsBlocked || winInfo.IsElevated))
-                return McpToolCallResult.Text("Authorized window is now blocked or elevated; capture refused.", isError: true);
+            if (!IsAuthorizedWindow(winInfo))
+                return McpToolCallResult.Text("The authorized window is unavailable or protected.", isError: true);
             image = await _capture.CaptureWindowAsync((nint)_options.AllowedWindowHwnd.Value, ct).ConfigureAwait(false);
+            if (!IsAuthorizedWindow(_capture.GetWindowInfo((nint)_options.AllowedWindowHwnd.Value)))
+                return McpToolCallResult.Text("The authorized window changed during capture.", isError: true);
         }
         else
         {
-            image = await _capture.CaptureScreenAsync(monitorIndex, ct).ConfigureAwait(false);
+            image = await _capture.CaptureScreenAsync(monitorIndex, ct, _options.AllowedDisplayName).ConfigureAwait(false);
         }
+        if (_safety.EmergencyStop.CheckExternalStopSignal())
+            return McpToolCallResult.Text("Emergency stop is active.", isError: true);
 
         _log.Record(new ActionLogEntry(
             DateTimeOffset.UtcNow, "capture_screen", image.TargetLabel, "allow", "Medium", "ok", _options.ProviderName,
@@ -325,7 +329,15 @@ public sealed class McpToolDispatcher
         if (decision.Outcome is DecisionOutcome.Deny or DecisionOutcome.EmergencyStop)
             return DenyAndLog("capture_window", win.Title, decision);
 
+        if (!IsAuthorizedWindow(win) || !IsWithinAuthorizedDisplay(win))
+            return McpToolCallResult.Text("The window is protected or outside the selected display.", isError: true);
+
         var image = await _capture.CaptureWindowAsync(targetHwnd, ct).ConfigureAwait(false);
+        if (!IsAuthorizedWindow(_capture.GetWindowInfo(targetHwnd)))
+            return McpToolCallResult.Text("The authorized window changed during capture.", isError: true);
+        if (_safety.EmergencyStop.CheckExternalStopSignal())
+            return McpToolCallResult.Text("Emergency stop is active.", isError: true);
+
         _log.Record(new ActionLogEntry(
             DateTimeOffset.UtcNow, "capture_window", win.Title, "allow", "Medium", "ok", _options.ProviderName,
             $"{image.Width}x{image.Height} via {image.MethodUsed}"));
@@ -356,7 +368,10 @@ public sealed class McpToolDispatcher
         if (decision.Outcome is DecisionOutcome.Deny or DecisionOutcome.EmergencyStop)
             return DenyAndLog("get_ui_tree", win?.Title ?? "active_window", decision);
 
-        var guarded = _uia.GetUiTree(hwndArg.HasValue ? (nint)hwndArg.Value : null, maxNodes);
+        if (win is null || !IsAuthorizedWindow(win) || !IsWithinAuthorizedDisplay(win))
+            return McpToolCallResult.Text("The window is unavailable, protected or outside the selected display.", isError: true);
+
+        var guarded = _uia.GetUiTree((nint)win.Hwnd, maxNodes);
         LastScreenHadSuspiciousText = guarded.SuspiciousDetected;
 
         _log.Record(new ActionLogEntry(
@@ -372,6 +387,8 @@ public sealed class McpToolDispatcher
         var x = GetRequiredInt(args, "x");
         var y = GetRequiredInt(args, "y");
         var button = GetOptionalString(args, "button") ?? "left";
+        if (!IsOnDisplay(x, y) || button is not ("left" or "right" or "middle"))
+            return McpToolCallResult.Text("The coordinates or mouse button are invalid.", isError: true);
         var targetWindow = _capture.GetWindowAtPoint(x, y) ?? _capture.GetForegroundWindowInfo();
 
         var request = new ActionRequest
@@ -389,7 +406,8 @@ public sealed class McpToolDispatcher
             ContainsSuspiciousScreenText = LastScreenHadSuspiciousText
         };
 
-        var gate = await EnforceGateAsync(request, $"({x}, {y}) {button}", ct).ConfigureAwait(false);
+        var gate = await EnforceGateAsync(request, $"({x}, {y}) {button}", ct,
+            () => WindowUnchanged(targetWindow, _capture.GetWindowAtPoint(x, y) ?? _capture.GetForegroundWindowInfo())).ConfigureAwait(false);
         if (gate is not null)
             return gate;
 
@@ -423,6 +441,8 @@ public sealed class McpToolDispatcher
         var toX = GetRequiredInt(args, "to_x");
         var toY = GetRequiredInt(args, "to_y");
         var steps = GetOptionalInt(args, "steps") ?? 12;
+        if (!IsOnDisplay(fromX, fromY) || !IsOnDisplay(toX, toY))
+            return McpToolCallResult.Text("The drag coordinates are outside the desktop.", isError: true);
 
         var startWin = _capture.GetWindowAtPoint(fromX, fromY);
         var endWin = _capture.GetWindowAtPoint(toX, toY);
@@ -443,7 +463,9 @@ public sealed class McpToolDispatcher
             ContainsSuspiciousScreenText = LastScreenHadSuspiciousText
         };
 
-        var gate = await EnforceGateAsync(request, $"({fromX},{fromY}) -> ({toX},{toY})", ct).ConfigureAwait(false);
+        var gate = await EnforceGateAsync(request, $"({fromX},{fromY}) -> ({toX},{toY})", ct,
+            () => WindowUnchanged(startWin, _capture.GetWindowAtPoint(fromX, fromY)) &&
+                WindowUnchanged(endWin, _capture.GetWindowAtPoint(toX, toY))).ConfigureAwait(false);
         if (gate is not null)
             return gate;
 
@@ -478,7 +500,8 @@ public sealed class McpToolDispatcher
 
         // Preview redacted length in logs, actual short preview only inside user confirmation dialog.
         var preview = text.Length <= 120 ? text : text[..120] + "…";
-        var gate = await EnforceGateAsync(request, preview, ct).ConfigureAwait(false);
+        var gate = await EnforceGateAsync(request, preview, ct,
+            () => fg is not null && WindowUnchanged(fg, _capture.GetForegroundWindowInfo()) && !_uia.IsFocusedElementPasswordField()).ConfigureAwait(false);
         if (gate is not null)
             return gate;
 
@@ -510,7 +533,8 @@ public sealed class McpToolDispatcher
             ContainsSuspiciousScreenText = LastScreenHadSuspiciousText
         };
 
-        var gate = await EnforceGateAsync(request, hotkey, ct).ConfigureAwait(false);
+        var gate = await EnforceGateAsync(request, hotkey, ct,
+            () => fg is not null && WindowUnchanged(fg, _capture.GetForegroundWindowInfo())).ConfigureAwait(false);
         if (gate is not null)
             return gate;
 
@@ -529,7 +553,13 @@ public sealed class McpToolDispatcher
         var deltaY = GetOptionalInt(args, "delta_y") ?? 0;
         var x = GetOptionalInt(args, "x");
         var y = GetOptionalInt(args, "y");
-        var target = (x.HasValue && y.HasValue) ? _capture.GetWindowAtPoint(x.Value, y.Value) : _capture.GetForegroundWindowInfo();
+        if (x.HasValue != y.HasValue || (x.HasValue && y.HasValue && !IsOnDisplay(x.Value, y.Value)))
+            return McpToolCallResult.Text("Supply both scroll coordinates within the desktop or leave both out.", isError: true);
+        WindowTargetInfo? GetScrollTarget() => x.HasValue && y.HasValue
+            ? _capture.GetWindowAtPoint(x.Value, y.Value)
+            : _capture.GetWindowAtCursor();
+        var foreground = _capture.GetForegroundWindowInfo();
+        var target = GetScrollTarget();
 
         var request = new ActionRequest
         {
@@ -546,7 +576,9 @@ public sealed class McpToolDispatcher
             ContainsSuspiciousScreenText = LastScreenHadSuspiciousText
         };
 
-        var gate = await EnforceGateAsync(request, $"dx={deltaX}, dy={deltaY}", ct).ConfigureAwait(false);
+        var gate = await EnforceGateAsync(request, $"dx={deltaX}, dy={deltaY}", ct,
+            () => WindowUnchanged(target, GetScrollTarget()) &&
+                WindowUnchanged(foreground, _capture.GetForegroundWindowInfo())).ConfigureAwait(false);
         if (gate is not null)
             return gate;
 
@@ -586,17 +618,36 @@ public sealed class McpToolDispatcher
             ct).ConfigureAwait(false);
     }
 
-    private async Task<McpToolCallResult?> EnforceGateAsync(ActionRequest request, string detailPreview, CancellationToken ct)
+    private bool IsWithinAuthorizedDisplay(WindowTargetInfo window)
+    {
+        if (!_options.AllowedMonitorIndex.HasValue && _options.AllowedDisplayName is null)
+            return true;
+
+        var display = _capture.ListDisplays().FirstOrDefault(d => _options.AllowedDisplayName is { } name
+            ? string.Equals(d.DeviceName, name, StringComparison.OrdinalIgnoreCase)
+            : d.Index == _options.AllowedMonitorIndex);
+        return display is not null && window.Left >= display.Left && window.Top >= display.Top &&
+            (long)window.Left + window.Width <= (long)display.Left + display.Width &&
+            (long)window.Top + window.Height <= (long)display.Top + display.Height;
+    }
+
+    private bool IsAuthorizedWindow(WindowTargetInfo? window) =>
+        window is { IsBlocked: false, IsElevated: false } &&
+        (!_options.AllowedWindowProcessId.HasValue || window.ProcessId == _options.AllowedWindowProcessId);
+
+    private bool IsOnDisplay(int x, int y) => _capture.ListDisplays().Any(d =>
+        x >= d.Left && y >= d.Top && x < (long)d.Left + d.Width && y < (long)d.Top + d.Height);
+
+    private static bool WindowUnchanged(WindowTargetInfo? original, WindowTargetInfo? current) =>
+        original?.Hwnd == current?.Hwnd && original?.ProcessId == current?.ProcessId && original?.ProcessName == current?.ProcessName &&
+        original?.Title == current?.Title && current?.IsBlocked != true && current?.IsElevated != true;
+
+    private async Task<McpToolCallResult?> EnforceGateAsync(
+        ActionRequest request, string detailPreview, CancellationToken ct, Func<bool>? targetStillSafe = null)
     {
         var decision = _safety.Evaluate(request);
 
-        if (decision.Outcome == DecisionOutcome.EmergencyStop)
-        {
-            _safety.EmergencyStop.Trigger(decision.ReasonEn);
-            return DenyAndLog(request.Action.ToString(), request.TargetDescription, decision);
-        }
-
-        if (decision.Outcome == DecisionOutcome.Deny)
+        if (decision.Outcome is DecisionOutcome.Deny or DecisionOutcome.EmergencyStop)
             return DenyAndLog(request.Action.ToString(), request.TargetDescription, decision);
 
         if (decision.Outcome == DecisionOutcome.RequireConfirmation)
@@ -632,6 +683,19 @@ public sealed class McpToolDispatcher
             }
         }
 
+        ct.ThrowIfCancellationRequested();
+        if (targetStillSafe is not null && !targetStillSafe())
+        {
+            return DenyAndLog(request.Action.ToString(), request.TargetDescription, SafetyDecision.Deny(
+                "target_changed",
+                "La destinazione è cambiata o non è più disponibile. Richiedi una nuova azione.",
+                "The target has changed or is no longer available. Request a new action."));
+        }
+
+        var currentDecision = _safety.Evaluate(request);
+        if (currentDecision.Outcome is DecisionOutcome.Deny or DecisionOutcome.EmergencyStop)
+            return DenyAndLog(request.Action.ToString(), request.TargetDescription, currentDecision);
+
         if (!_safety.StepLimiter.TryConsumeStep(out _))
         {
             var limitDecision = SafetyDecision.Deny(
@@ -648,6 +712,8 @@ public sealed class McpToolDispatcher
 
     private McpToolCallResult DenyAndLog(string action, string target, SafetyDecision decision)
     {
+        if (decision.Outcome == DecisionOutcome.EmergencyStop)
+            _safety.EmergencyStop.Trigger(decision.ReasonEn);
         _log.Record(new ActionLogEntry(
             DateTimeOffset.UtcNow, action, target,
             decision.Outcome.ToString(), decision.Risk.ToString(), "blocked", _options.ProviderName,
@@ -663,26 +729,36 @@ public sealed class McpToolDispatcher
         string? logDetails = null)
     {
         CapturedImageResult? img = null;
-        if (ScreenCaptureEnabled)
+        if (ScreenCaptureEnabled && !_safety.EmergencyStop.CheckExternalStopSignal())
         {
             try
             {
                 await Task.Delay(250, ct).ConfigureAwait(false);
                 var fg = _capture.GetForegroundWindowInfo();
-                if (fg is not null && (fg.IsBlocked || fg.IsElevated))
+                if (_safety.EmergencyStop.CheckExternalStopSignal())
+                {
+                    summary += " (Post-action screenshot omitted after emergency stop.)";
+                }
+                else if (fg is not null && (fg.IsBlocked || fg.IsElevated))
                 {
                     summary += " (Post-action screenshot omitted because foreground window is blocked or elevated.)";
                 }
                 else if (_options.AllowedWindowHwnd.HasValue)
                 {
-                    img = await _capture.CaptureWindowAsync((nint)_options.AllowedWindowHwnd.Value, ct).ConfigureAwait(false);
+                    var hwnd = (nint)_options.AllowedWindowHwnd.Value;
+                    if (IsAuthorizedWindow(_capture.GetWindowInfo(hwnd)))
+                    {
+                        img = await _capture.CaptureWindowAsync(hwnd, ct).ConfigureAwait(false);
+                        if (!IsAuthorizedWindow(_capture.GetWindowInfo(hwnd)))
+                            img = null;
+                    }
                 }
                 else
                 {
-                    img = await _capture.CaptureScreenAsync(_options.AllowedMonitorIndex, ct).ConfigureAwait(false);
+                    img = await _capture.CaptureScreenAsync(_options.AllowedMonitorIndex, ct, _options.AllowedDisplayName).ConfigureAwait(false);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 summary += $" (Post-action screenshot failed: {ex.Message})";
             }
@@ -691,7 +767,7 @@ public sealed class McpToolDispatcher
         _log.Record(new ActionLogEntry(
             DateTimeOffset.UtcNow, action, target, "approved", "Medium", "ok", _options.ProviderName, logDetails));
 
-        return McpToolCallResult.TextWithOptionalImage(summary, img);
+        return McpToolCallResult.TextWithOptionalImage(summary, _safety.EmergencyStop.CheckExternalStopSignal() ? null : img);
     }
 
     private static JsonObject Tool(string name, string description, JsonObject inputSchema) => new()

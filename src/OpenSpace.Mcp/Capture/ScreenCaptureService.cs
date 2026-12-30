@@ -15,9 +15,8 @@ using Windows.Storage.Streams;
 namespace OpenSpace.Mcp.Capture;
 
 /// <summary>
-/// Captures Windows displays or specific windows using Windows.Graphics.Capture (primary)
-/// with a documented GDI BitBlt/CopyFromScreen fallback when hardware capture is unavailable
-/// (e.g., headless RDP/VM sessions).
+/// Captures displays and windows using Windows.Graphics.Capture.
+/// Whole-display capture can fall back to GDI when graphics capture is unavailable.
 /// </summary>
 public sealed class WindowsScreenCaptureService : IScreenCaptureService
 {
@@ -94,6 +93,9 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService
         return hwnd == 0 ? null : GetWindowInfo(hwnd);
     }
 
+    public WindowTargetInfo? GetWindowAtCursor() =>
+        GetCursorPos(out var point) ? GetWindowAtPoint(point.X, point.Y) : null;
+
     public WindowTargetInfo? GetWindowInfo(nint hwnd)
     {
         if (hwnd == 0 || !IsWindow(hwnd))
@@ -101,7 +103,8 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService
 
         var title = ReadWindowText(hwnd);
         var className = ReadClassName(hwnd);
-        GetWindowRect(hwnd, out var rect);
+        if (!GetWindowRect(hwnd, out var rect))
+            return null;
         _ = GetWindowThreadProcessId(hwnd, out var pid);
 
         string procName = string.Empty;
@@ -146,18 +149,22 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService
             Height: Math.Max(0, rect.Bottom - rect.Top),
             IsElevated: isElevated,
             IsBlocked: blocked,
-            BlockReason: rule);
+            BlockReason: rule,
+            ProcessId: pid);
     }
 
-    public async Task<CapturedImageResult> CaptureScreenAsync(int? monitorIndex, CancellationToken ct)
+    public async Task<CapturedImageResult> CaptureScreenAsync(int? monitorIndex, CancellationToken ct, string? displayName = null)
     {
         var displays = ListDisplays();
         if (displays.Count == 0)
             throw new InvalidOperationException("No displays detected.");
 
-        var target = monitorIndex.HasValue
-            ? displays.FirstOrDefault(d => d.Index == monitorIndex.Value) ?? displays.FirstOrDefault(d => d.IsPrimary) ?? displays[0]
+        var target = displayName is not null
+            ? displays.FirstOrDefault(d => string.Equals(d.DeviceName, displayName, StringComparison.OrdinalIgnoreCase))
+            : monitorIndex.HasValue ? displays.FirstOrDefault(d => d.Index == monitorIndex.Value)
             : displays.FirstOrDefault(d => d.IsPrimary) ?? displays[0];
+        if (target is null)
+            throw new InvalidOperationException("The selected display is no longer available.");
 
         if (GraphicsCaptureSession.IsSupported())
         {
@@ -171,38 +178,31 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService
                     "Windows.Graphics.Capture",
                     $"Display {target.Index} ({target.DeviceName})");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 Console.Error.WriteLine($"[OpenSpace.Mcp] WGC monitor capture fallback to GDI: {ex.Message}");
             }
         }
 
+        ct.ThrowIfCancellationRequested();
         return CaptureRegionGdi(target.Left, target.Top, target.Width, target.Height, $"Display {target.Index} ({target.DeviceName})");
     }
 
     public async Task<CapturedImageResult> CaptureWindowAsync(nint hwnd, CancellationToken ct)
     {
         var info = GetWindowInfo(hwnd) ?? throw new InvalidOperationException($"Window {hwnd} not found.");
+        if (info.IsBlocked || info.IsElevated)
+            throw new InvalidOperationException("The selected window cannot be captured.");
+        if (!GraphicsCaptureSession.IsSupported())
+            throw new InvalidOperationException("Windows Graphics Capture is unavailable for window capture.");
 
-        if (GraphicsCaptureSession.IsSupported())
-        {
-            try
-            {
-                var item = GraphicsCaptureInterop.CreateForWindow(hwnd);
-                var png = await CaptureItemToPngAsync(item, ct).ConfigureAwait(false);
-                return new CapturedImageResult(
-                    png.Bytes, png.Width, png.Height,
-                    info.Left, info.Top,
-                    "Windows.Graphics.Capture",
-                    $"Window '{info.Title}' ({info.ProcessName})");
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[OpenSpace.Mcp] WGC window capture fallback to GDI: {ex.Message}");
-            }
-        }
-
-        return CaptureRegionGdi(info.Left, info.Top, Math.Max(1, info.Width), Math.Max(1, info.Height), $"Window '{info.Title}' ({info.ProcessName})");
+        var item = GraphicsCaptureInterop.CreateForWindow(hwnd);
+        var png = await CaptureItemToPngAsync(item, ct).ConfigureAwait(false);
+        return new CapturedImageResult(
+            png.Bytes, png.Width, png.Height,
+            info.Left, info.Top,
+            "Windows.Graphics.Capture",
+            $"Window '{info.Title}' ({info.ProcessName})");
     }
 
     private static CapturedImageResult CaptureRegionGdi(int left, int top, int width, int height, string label)
@@ -237,36 +237,40 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService
 
         var tcs = new TaskCompletionSource<SoftwareBitmap>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        framePool.FrameArrived += (sender, _) =>
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        using var reg = timeoutCts.Token.Register(() => tcs.TrySetCanceled(timeoutCts.Token));
+        var frameClaimed = 0;
+        framePool.FrameArrived += async (sender, _) =>
         {
-            using var frame = sender.TryGetNextFrame();
-            if (frame is null)
+            if (Interlocked.CompareExchange(ref frameClaimed, 1, 0) != 0)
                 return;
 
-            _ = Task.Run(async () =>
+            try
             {
-                try
+                using var frame = sender.TryGetNextFrame();
+                if (frame is null)
                 {
-                    var softwareBitmap = await SoftwareBitmap
-                        .CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Premultiplied)
-                        .AsTask(ct)
-                        .ConfigureAwait(false);
-                    tcs.TrySetResult(softwareBitmap);
+                    Interlocked.Exchange(ref frameClaimed, 0);
+                    return;
                 }
-                catch (Exception ex)
-                {
-                    tcs.TrySetException(ex);
-                }
-            }, ct);
+
+                var bitmap = await SoftwareBitmap
+                    .CreateCopyFromSurfaceAsync(frame.Surface, BitmapAlphaMode.Premultiplied)
+                    .AsTask(timeoutCts.Token)
+                    .ConfigureAwait(false);
+                if (!tcs.TrySetResult(bitmap))
+                    bitmap.Dispose();
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
         };
 
         using var session = framePool.CreateCaptureSession(item);
         // Best-effort border/cursor behavior; leave default cursor visible so the agent sees pointer position.
         session.StartCapture();
-
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
-        using var reg = timeoutCts.Token.Register(() => tcs.TrySetCanceled(timeoutCts.Token));
 
         using var bitmap = await tcs.Task.ConfigureAwait(false);
         using var stream = new InMemoryRandomAccessStream();
@@ -274,9 +278,10 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService
         encoder.SetSoftwareBitmap(bitmap);
         await encoder.FlushAsync().AsTask(ct).ConfigureAwait(false);
 
-        var bytes = new byte[stream.Size];
-        await stream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None).AsTask(ct).ConfigureAwait(false);
-        return (bytes, bitmap.PixelWidth, bitmap.PixelHeight);
+        stream.Seek(0);
+        var length = checked((uint)stream.Size);
+        var buffer = await stream.ReadAsync(new Windows.Storage.Streams.Buffer(length), length, InputStreamOptions.None).AsTask(ct).ConfigureAwait(false);
+        return (buffer.ToArray(), bitmap.PixelWidth, bitmap.PixelHeight);
     }
 
     private static string ReadWindowText(nint hwnd)
@@ -341,6 +346,7 @@ public sealed class WindowsScreenCaptureService : IScreenCaptureService
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hWnd);
     [DllImport("user32.dll")] private static extern bool IsWindow(nint hWnd);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out PointStruct point);
     [DllImport("user32.dll")] private static extern nint WindowFromPoint(PointStruct point);
     [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint gaFlags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hWnd, out Rect lpRect);

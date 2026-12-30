@@ -3,7 +3,7 @@
 ## 1. Compilazione locale della release
 
 ```powershell
-pwsh -File installer/build-release.ps1 -Version 1.0.0 -Configuration Release
+pwsh -File installer/build-release.ps1 -Configuration Release -SelfContained
 ```
 
 (In alternativa su Windows PowerShell 5.1, eseguire i comandi `dotnet publish` elencati nello script.)
@@ -14,7 +14,7 @@ In GitHub Secrets del repository configurare:
 - `WINDOWS_SIGN_PFX_BASE64`: certificato `.pfx` (OV/EV o Azure Trusted Signing) codificato in base64.
 - `WINDOWS_SIGN_PFX_PASSWORD`: password del certificato.
 
-Lo script di release e `.github/workflows/release.yml` firmano:
+Quando è configurato un certificato, il workflow `.github/workflows/release.yml` firma i seguenti file.
 1. `OpenSpace.App.exe`
 2. `OpenSpace.Mcp.exe`
 3. L'installer `OpenSpace-Setup-<version>-x64.exe` generato da Inno Setup (`installer/OpenSpace.iss`).
@@ -23,8 +23,8 @@ Timestamp server RFC 3161: `http://timestamp.digicert.com`.
 
 ## 3. Pubblicazione su GitHub e winget
 
-1. Creare un tag Git `v1.0.0` e fare push.
-2. Il workflow `.github/workflows/release.yml` compila, testa, pubblica, firma (se i segreti sono presenti), calcola SHA-256 e carica gli artifact nella GitHub Release.
+1. Verificare che CI sia riuscita su `main`, poi creare e caricare il tag della nuova versione. Il comando manuale del workflow serve a verificare i pacchetti sul runner.
+2. Il workflow compila e testa, firma i binari se è presente il certificato, calcola i checksum e verifica l'archivio portatile e il server MCP installato prima di pubblicare gli asset.
 3. Aggiornare nei file `winget/OpenSpace.OpenSpace.*.yaml`:
    - `InstallerUrl` con l'URL della release GitHub pubblicata
    - `InstallerSha256` con l'hash reale generato dal workflow

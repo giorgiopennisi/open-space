@@ -17,7 +17,7 @@ public sealed class WindowsUiAutomationService : IUiAutomationService
         {
             var focused = AutomationElement.FocusedElement;
             if (focused is null)
-                return false;
+                return true;
 
             if (focused.Current.IsPassword)
                 return true;
@@ -37,7 +37,7 @@ public sealed class WindowsUiAutomationService : IUiAutomationService
         }
         catch
         {
-            return false;
+            return true;
         }
     }
 

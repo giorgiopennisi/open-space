@@ -10,10 +10,12 @@ namespace OpenSpace.Mcp.Input;
 /// </summary>
 public sealed class Win32InputService : IInputService
 {
-    public void MoveMouse(int x, int y)
+    public void MoveMouse(int x, int y) => SendOrThrow([CreateMouseMove(x, y)]);
+
+    private static INPUT CreateMouseMove(int x, int y)
     {
         var (nx, ny) = NormalizeVirtualScreenCoordinates(x, y);
-        var input = new INPUT
+        return new INPUT
         {
             type = InputMouse,
             U = new InputUnion
@@ -22,18 +24,14 @@ public sealed class Win32InputService : IInputService
                 {
                     dx = nx,
                     dy = ny,
-                    dwFlags = MouseEventMove | MouseEventAbsolute | MouseEventVirtualDesk
+                    dwFlags = MouseEventMove | MouseEventAbsolute | MouseEventVirtualDesk | MouseEventMoveNoCoalesce
                 }
             }
         };
-        SendOrThrow([input]);
     }
 
     public void Click(int x, int y, string button = "left", int clicks = 1)
     {
-        MoveMouse(x, y);
-        Thread.Sleep(25);
-
         var (down, up) = button.ToLowerInvariant() switch
         {
             "right" => (MouseEventRightDown, MouseEventRightUp),
@@ -42,48 +40,34 @@ public sealed class Win32InputService : IInputService
         };
 
         var count = Math.Clamp(clicks, 1, 3);
+        var inputs = new List<INPUT> { CreateMouseMove(x, y) };
         for (int i = 0; i < count; i++)
         {
-            SendOrThrow([
-                CreateMouseButton(down),
-                CreateMouseButton(up)
-            ]);
-            if (i + 1 < count)
-                Thread.Sleep(55);
+            inputs.Add(CreateMouseButton(down));
+            inputs.Add(CreateMouseButton(up));
         }
+        SendOrThrow(inputs.ToArray());
     }
 
     public void Drag(int fromX, int fromY, int toX, int toY, int steps = 12)
     {
-        MoveMouse(fromX, fromY);
-        Thread.Sleep(20);
-        SendOrThrow([CreateMouseButton(MouseEventLeftDown)]);
-        try
+        var n = Math.Clamp(steps, 2, 60);
+        var inputs = new List<INPUT> { CreateMouseMove(fromX, fromY), CreateMouseButton(MouseEventLeftDown) };
+        for (int i = 1; i <= n; i++)
         {
-            var n = Math.Clamp(steps, 2, 60);
-            for (int i = 1; i <= n; i++)
-            {
-                var cx = fromX + ((toX - fromX) * i / n);
-                var cy = fromY + ((toY - fromY) * i / n);
-                MoveMouse(cx, cy);
-                Thread.Sleep(12);
-            }
+            var x = (int)(fromX + (((long)toX - fromX) * i / n));
+            var y = (int)(fromY + (((long)toY - fromY) * i / n));
+            inputs.Add(CreateMouseMove(x, y));
         }
-        finally
-        {
-            SendOrThrow([CreateMouseButton(MouseEventLeftUp)]);
-        }
+        inputs.Add(CreateMouseButton(MouseEventLeftUp));
+        SendOrThrow(inputs.ToArray());
     }
 
     public void Scroll(int deltaX, int deltaY, int? x = null, int? y = null)
     {
-        if (x.HasValue && y.HasValue)
-        {
-            MoveMouse(x.Value, y.Value);
-            Thread.Sleep(15);
-        }
-
         var inputs = new List<INPUT>();
+        if (x.HasValue && y.HasValue)
+            inputs.Add(CreateMouseMove(x.Value, y.Value));
         if (deltaY != 0)
         {
             inputs.Add(new INPUT
@@ -178,25 +162,10 @@ public sealed class Win32InputService : IInputService
         if (keys.Count == 0)
             throw new ArgumentException($"Invalid hotkey: '{hotkey}'");
 
-        var pressed = new List<ushort>();
-        try
-        {
-            foreach (var vk in keys)
-            {
-                SendOrThrow([CreateVirtualKey(vk, keyUp: false)]);
-                pressed.Add(vk);
-                Thread.Sleep(15);
-            }
-            Thread.Sleep(25);
-        }
-        finally
-        {
-            for (int i = pressed.Count - 1; i >= 0; i--)
-            {
-                SendInput(1, [CreateVirtualKey(pressed[i], keyUp: true)], Marshal.SizeOf<INPUT>());
-                Thread.Sleep(10);
-            }
-        }
+        var inputs = keys.Select(key => CreateVirtualKey(key, keyUp: false)).ToList();
+        for (var i = keys.Count - 1; i >= 0; i--)
+            inputs.Add(CreateVirtualKey(keys[i], keyUp: true));
+        SendOrThrow(inputs.ToArray());
     }
 
     public string OpenApp(string target, string? arguments = null)
@@ -311,6 +280,7 @@ public sealed class Win32InputService : IInputService
     private const uint MouseEventMiddleUp = 0x0040;
     private const uint MouseEventWheel = 0x0800;
     private const uint MouseEventHWheel = 0x1000;
+    private const uint MouseEventMoveNoCoalesce = 0x2000;
     private const uint MouseEventVirtualDesk = 0x4000;
     private const uint MouseEventAbsolute = 0x8000;
 

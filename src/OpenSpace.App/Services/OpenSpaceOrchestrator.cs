@@ -17,15 +17,17 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
     public JsonlActionLog ActionLog { get; }
     public string ApprovalPipeName { get; }
     public string StopEventName { get; }
+    private string StepCounterName { get; }
     public ApprovalPipeServer ApprovalServer { get; }
 
     private readonly Dictionary<ProviderKind, IAgentProvider> _providers;
+    private readonly SemaphoreSlim _sessionLock = new(1, 1);
     private ProviderKind _activeKind;
-    private bool _sessionStarted;
+    private ProviderSessionOptions? _sessionOptions;
 
     public ProviderKind ActiveKind => _activeKind;
     public IAgentProvider ActiveProvider => _providers[_activeKind];
-    public bool IsSessionStarted => _sessionStarted;
+    public bool IsSessionStarted => ActiveProvider.IsSessionActive;
 
     public event EventHandler<ProviderEvent>? ProviderEventReceived;
     public event EventHandler<string>? EmergencyStopped;
@@ -35,14 +37,15 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
         Func<ApprovalRequestMessage, CancellationToken, Task<ApprovalResponseMessage>> mcpApprovalHandler)
     {
         var blocked = new BlockedAppsPolicy(settings.ExtraBlockedApps);
-        var pid = Environment.ProcessId;
-        ApprovalPipeName = $"OpenSpace.Approval.{pid}";
-        StopEventName = $"Local\\OpenSpace.Stop.{pid}";
+        var instanceId = Guid.NewGuid().ToString("N");
+        ApprovalPipeName = $"OpenSpace.Approval.{instanceId}";
+        StopEventName = $"Local\\OpenSpace.Stop.{instanceId}";
+        StepCounterName = $"Local\\OpenSpace.Steps.{instanceId}";
 
         var stop = new EmergencyStopController(StopEventName);
         stop.Stopped += (_, reason) => EmergencyStopped?.Invoke(this, reason);
 
-        Safety = new SafetyEngine(blocked, new WindowsElevationDetector(), new StepLimiter(settings.MaxSteps), stop)
+        Safety = new SafetyEngine(blocked, new WindowsElevationDetector(), new StepLimiter(settings.MaxSteps, StepCounterName), stop)
         {
             Mode = settings.SafetyMode
         };
@@ -55,16 +58,16 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
         {
             [ProviderKind.GoogleAntigravity] = new GoogleAntigravityProvider(),
             [ProviderKind.CodexAppServer] = new CodexAppServerProvider(),
-            [ProviderKind.ClaudeCode] = new ClaudeCodeProvider()
+            [ProviderKind.ClaudeCode] = new ClaudeCodeProvider { ComplianceAcknowledged = settings.AnthropicComplianceAcknowledged }
         };
 
         foreach (var p in _providers.Values)
         {
             p.EventReceived += (_, evt) =>
             {
-                if (evt is UsageEvent usage)
+                if (p.Kind == _activeKind && evt is UsageEvent usage)
                     Safety.StepLimiter.AddEstimatedTokens(usage.EstimatedTokens);
-                ProviderEventReceived?.Invoke(this, evt);
+                ProviderEventReceived?.Invoke(p, evt);
             };
         }
 
@@ -75,31 +78,56 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
 
     public async Task SwitchProviderAsync(ProviderKind kind)
     {
-        if (_activeKind == kind)
-            return;
-
-        if (_sessionStarted)
+        await _sessionLock.WaitAsync().ConfigureAwait(false);
+        try
         {
-            await ActiveProvider.StopSessionAsync().ConfigureAwait(false);
-            _sessionStarted = false;
+            if (_activeKind == kind)
+                return;
+            await StopSessionCoreAsync().ConfigureAwait(false);
+            _activeKind = kind;
         }
-        _activeKind = kind;
+        finally
+        {
+            _sessionLock.Release();
+        }
     }
+
+    public void SetClaudeCompliance(bool acknowledged) =>
+        ((ClaudeCodeProvider)_providers[ProviderKind.ClaudeCode]).ComplianceAcknowledged = acknowledged;
 
     public string? FindMcpExecutablePath()
     {
         var baseDir = AppContext.BaseDirectory;
-        string[] candidates =
-        [
-            Path.Combine(baseDir, "mcp", "OpenSpace.Mcp.exe"),
-            Path.Combine(baseDir, "OpenSpace.Mcp.exe"),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "OpenSpace.Mcp", "bin", "Release", "net10.0-windows10.0.19041.0", "win-x64", "OpenSpace.Mcp.exe")),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "OpenSpace.Mcp", "bin", "Release", "net10.0-windows10.0.19041.0", "OpenSpace.Mcp.exe")),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "OpenSpace.Mcp", "bin", "Debug", "net10.0-windows10.0.19041.0", "win-x64", "OpenSpace.Mcp.exe")),
-            Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "OpenSpace.Mcp", "bin", "Debug", "net10.0-windows10.0.19041.0", "OpenSpace.Mcp.exe"))
-        ];
+        var packagedPath = Path.Combine(baseDir, "mcp", "OpenSpace.Mcp.exe");
+        if (File.Exists(packagedPath))
+            return packagedPath;
 
-        return candidates.FirstOrDefault(File.Exists);
+        var adjacentPath = Path.Combine(baseDir, "OpenSpace.Mcp.exe");
+        if (File.Exists(adjacentPath))
+            return adjacentPath;
+
+        for (var directory = new DirectoryInfo(baseDir); directory.Parent is not null; directory = directory.Parent)
+        {
+            if (!File.Exists(Path.Combine(directory.FullName, "OpenSpace.App.csproj")))
+                continue;
+
+            var mcpDir = Path.Combine(directory.Parent.FullName, "OpenSpace.Mcp");
+            if (!File.Exists(Path.Combine(mcpDir, "OpenSpace.Mcp.csproj")))
+                return null;
+
+            foreach (var configuration in new[] { "Release", "Debug" })
+            {
+                var output = Path.Combine(mcpDir, "bin", configuration, "net10.0-windows10.0.19041.0");
+                var ridPath = Path.Combine(output, "win-x64", "OpenSpace.Mcp.exe");
+                if (File.Exists(ridPath))
+                    return ridPath;
+                var path = Path.Combine(output, "OpenSpace.Mcp.exe");
+                if (File.Exists(path))
+                    return path;
+            }
+            return null;
+        }
+        return null;
     }
 
     public McpServerLaunchConfig? BuildMcpConfig(AppSettings settings, bool captureEnabled, CaptureTargetChoice? selectedTarget)
@@ -113,6 +141,7 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
             "--mode", settings.SafetyMode == SafetyMode.Guided ? "guided" : "supervised",
             "--approval-pipe", ApprovalPipeName,
             "--stop-event", StopEventName,
+            "--step-counter", StepCounterName,
             "--max-steps", settings.MaxSteps.ToString(),
             "--capture-mode", captureEnabled ? "enabled" : "disabled",
             "--language", settings.Language,
@@ -126,6 +155,16 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
             {
                 args.Add("--capture-hwnd");
                 args.Add(selectedTarget.WindowHwnd.Value.ToString());
+                if (selectedTarget.WindowProcessId.HasValue)
+                {
+                    args.Add("--capture-window-process");
+                    args.Add(selectedTarget.WindowProcessId.Value.ToString());
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(selectedTarget.MonitorDeviceName))
+            {
+                args.Add("--capture-display");
+                args.Add(selectedTarget.MonitorDeviceName);
             }
             else if (selectedTarget.MonitorIndex.HasValue)
             {
@@ -153,11 +192,9 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
         if (Safety.ElevationDetector.IsCurrentProcessElevated())
             throw new InvalidOperationException(AppLocalizer.Get("lbl.admin_warning", settings.Language));
 
-        Safety.Mode = settings.SafetyMode;
-        Safety.StepLimiter.MaxSteps = settings.MaxSteps;
-        Safety.EmergencyStop.Reset();
-
         var mcpConfig = BuildMcpConfig(settings, captureEnabled, selectedTarget);
+        if (captureEnabled && (selectedTarget is null || selectedTarget.IsBlocked || mcpConfig is null))
+            throw new InvalidOperationException("La cattura richiede un bersaglio disponibile e il server OpenSpace.Mcp.");
         var options = new ProviderSessionOptions
         {
             WorkingDirectory = settings.WorkingDirectory,
@@ -167,36 +204,75 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
             McpServer = mcpConfig
         };
 
-        await ActiveProvider.StartSessionAsync(options, ct).ConfigureAwait(false);
-        _sessionStarted = true;
+        await _sessionLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (IsSessionStarted && !Safety.EmergencyStop.IsStopped && _sessionOptions is { } current &&
+                (options with { McpServer = null }) == (current with { McpServer = null }) &&
+                SameMcpConfiguration(options.McpServer, current.McpServer))
+            {
+                Safety.StepLimiter.ResetSteps();
+                return;
+            }
+
+            await StopSessionCoreAsync().ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            Safety.Mode = settings.SafetyMode;
+            Safety.StepLimiter.MaxSteps = settings.MaxSteps;
+            Safety.StepLimiter.Reset();
+            Safety.EmergencyStop.Reset();
+            await ActiveProvider.StartSessionAsync(options, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            _sessionOptions = options;
+        }
+        catch
+        {
+            await StopSessionCoreAsync().ConfigureAwait(false);
+            throw;
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
     }
 
-    public async Task RestartSessionIfActiveAsync(
-        AppSettings settings,
-        string? modelId,
-        bool captureEnabled,
-        CaptureTargetChoice? selectedTarget)
+    private static bool SameMcpConfiguration(McpServerLaunchConfig? left, McpServerLaunchConfig? right) =>
+        left is null || right is null ? left == right :
+        left.Command == right.Command && left.Name == right.Name && left.Arguments.SequenceEqual(right.Arguments);
+
+    public async Task EndSessionAsync()
     {
-        if (!_sessionStarted)
-            return;
+        await _sessionLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await StopSessionCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    private async Task StopSessionCoreAsync()
+    {
+        _sessionOptions = null;
         await ActiveProvider.StopSessionAsync().ConfigureAwait(false);
-        _sessionStarted = false;
-        await EnsureSessionAsync(settings, modelId, captureEnabled, selectedTarget).ConfigureAwait(false);
-    }
-
-    public async Task EmergencyStopAllAsync(string reason)
-    {
-        Safety.EmergencyStop.Trigger(reason);
-        try { await ActiveProvider.InterruptAsync().ConfigureAwait(false); } catch { }
-        ActionLog.Record(new ActionLogEntry(
-            DateTimeOffset.UtcNow, "emergency_stop", "global", "stop", "Critical", "stopped", _activeKind.ToString(), reason));
     }
 
     public async ValueTask DisposeAsync()
     {
         await ApprovalServer.DisposeAsync().ConfigureAwait(false);
-        foreach (var p in _providers.Values)
-            await p.DisposeAsync().ConfigureAwait(false);
-        Safety.EmergencyStop.Dispose();
+        await _sessionLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            foreach (var p in _providers.Values)
+                await p.DisposeAsync().ConfigureAwait(false);
+            Safety.StepLimiter.Dispose();
+            Safety.EmergencyStop.Dispose();
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
     }
 }

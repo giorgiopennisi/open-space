@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version without leading v (e.g. 1.0.0)"
-        required: true
-        default: "1.0.0"
+        description: "Package version (defaults to Directory.Build.props)"
+        required: false
 
 permissions:
   contents: write
@@ -32,14 +31,19 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ github.event.inputs.version }}
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         shell: pwsh
         run: |
-          if ($env:REQUESTED_VERSION -ne "") {
+          if ($env:REF_TYPE -eq "tag") {
+            if (-not $env:REF_NAME.StartsWith("v")) { throw "Release tag must begin with v" }
+            $v = $env:REF_NAME.Substring(1)
+            if ($env:REQUESTED_VERSION -and $env:REQUESTED_VERSION -cne $v) { throw "Version does not match the tag" }
+          } elseif ($env:REQUESTED_VERSION) {
             $v = $env:REQUESTED_VERSION
           } else {
-            $v = $env:REF_NAME.TrimStart('v')
+            $v = ([xml](Get-Content -LiteralPath Directory.Build.props -Raw)).Project.PropertyGroup.Version
           }
-          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)*$') {
+          if ($v -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)*\z') {
             throw "Invalid release version"
           }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -52,7 +56,9 @@ jobs:
         run: |
           $v = "${{ steps.ver.outputs.version }}"
           dotnet publish src/OpenSpace.App/OpenSpace.App.csproj -c Release -r win-x64 --self-contained true -p:Version=$v -o artifacts/publish/app
+          if ($LASTEXITCODE -ne 0) { throw "OpenSpace.App publish failed" }
           dotnet publish src/OpenSpace.Mcp/OpenSpace.Mcp.csproj -c Release -r win-x64 --self-contained true -p:Version=$v -o artifacts/publish/app/mcp
+          if ($LASTEXITCODE -ne 0) { throw "OpenSpace.Mcp publish failed" }
 
       - name: Code sign executables (when signing secrets are configured)
         env:
@@ -83,6 +89,7 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $publishDir = Join-Path $env:GITHUB_WORKSPACE "artifacts\publish\app"
           & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DPublishDir=$publishDir" installer\OpenSpace.iss
@@ -116,17 +123,96 @@ jobs:
           }
 
       - name: Create portable zip and checksums
+        id: packages
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         shell: pwsh
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
-          Compress-Archive -Path "artifacts/publish/app/*" -DestinationPath "artifacts/OpenSpace-$v-win-x64-portable.zip" -Force
-          Get-ChildItem artifacts -File | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-            "$hash  $($_.Name)"
-          } | Set-Content -Path "artifacts/SHA256SUMS.txt" -Encoding utf8
+          $setup = "artifacts/OpenSpace-Setup-${env:RELEASE_VERSION}-x64.exe"
+          $portable = "artifacts/OpenSpace-${env:RELEASE_VERSION}-win-x64-portable.zip"
+          Compress-Archive -Path "artifacts/publish/app/*" -DestinationPath $portable -Force
+          $checksums = foreach ($package in @($setup, $portable)) {
+            $hash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+            "$hash  $([IO.Path]::GetFileName($package))"
+          }
+          $checksums | Set-Content -LiteralPath "artifacts/SHA256SUMS.txt" -Encoding utf8
+          "setup=$setup" >> $env:GITHUB_OUTPUT
+          "portable=$portable" >> $env:GITHUB_OUTPUT
 
-      - name: Upload test packages (manual branch run only)
-        if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
+      - name: Verify the portable archive and installed MCP
+        shell: pwsh
+        env:
+          SETUP_PATH: ${{ steps.packages.outputs.setup }}
+          PORTABLE_PATH: ${{ steps.packages.outputs.portable }}
+        run: |
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $env:PORTABLE_PATH).Path)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            foreach ($exe in @('OpenSpace.App.exe', 'mcp/OpenSpace.Mcp.exe')) {
+              if ($names -notcontains $exe) { throw "Missing $exe from the portable archive" }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+
+          $setup = (Resolve-Path -LiteralPath $env:SETUP_PATH).Path
+          $installDir = Join-Path $env:RUNNER_TEMP ("OpenSpaceReleaseSmoke-" + [Guid]::NewGuid().ToString("N"))
+          $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          try {
+            $install = Start-Process -FilePath $setup -ArgumentList ($silent + @('/SP-', "/DIR=`"$installDir`"")) -WindowStyle Hidden -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "Installer exit code: $($install.ExitCode)" }
+            $app = Join-Path $installDir 'OpenSpace.App.exe'
+            $mcp = Join-Path $installDir 'mcp/OpenSpace.Mcp.exe'
+            foreach ($file in @($app, $mcp, $uninstaller)) {
+              if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Installer did not create $file" }
+            }
+            $start = [Diagnostics.ProcessStartInfo]::new($mcp)
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.RedirectStandardInput = $true
+            $start.RedirectStandardOutput = $true
+            $proc = [Diagnostics.Process]::Start($start)
+            try {
+              $response = $proc.StandardOutput.ReadToEndAsync()
+              $proc.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"tools/list"}')
+              $proc.StandardInput.Close()
+              if (-not $proc.WaitForExit(15000) -or $proc.ExitCode -ne 0) { throw 'Installed MCP failed to exit cleanly' }
+              $reply = $response.Result | ConvertFrom-Json
+              if ($reply.id -ne 1 -or $reply.result.tools.Count -ne 14) { throw 'Unexpected tools/list response' }
+            } finally {
+              if (-not $proc.HasExited) { $proc.Kill() }
+              $proc.Dispose()
+            }
+          } finally {
+            if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+              $uninstall = Start-Process -FilePath $uninstaller -ArgumentList $silent -WindowStyle Hidden -Wait -PassThru
+              if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $installDir 'OpenSpace.App.exe'))) {
+                throw "Uninstall smoke test failed"
+              }
+            }
+          }
+
+      - name: Prepare release notes
+        shell: pwsh
+        env:
+          SETUP_PATH: ${{ steps.packages.outputs.setup }}
+        run: |
+          $signature = (Get-AuthenticodeSignature -LiteralPath $env:SETUP_PATH).Status
+          $signingNote = switch ($signature) {
+            'Valid' { "Firma Authenticode dell’installer verificata." }
+            'NotSigned' { 'Installer senza firma Authenticode.' }
+            default { throw "Unexpected installer signature status: $signature" }
+          }
+          @(
+            'Build e test automatici su Windows x64 superati.'
+            'Archivio portatile, installazione, server MCP installato e disinstallazione verificati.'
+            $signingNote
+            'I checksum SHA-256 sono in SHA256SUMS.txt.'
+          ) | Set-Content -LiteralPath "artifacts/RELEASE_NOTES.md" -Encoding utf8
+
+      - name: Upload test packages (manual run only)
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: OpenSpace-test-packages
@@ -137,11 +223,14 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: Open Space v${{ steps.ver.outputs.version }}
+          body_path: artifacts/RELEASE_NOTES.md
+          fail_on_unmatched_files: true
           files: |
-            artifacts/OpenSpace-Setup-*.exe
-            artifacts/OpenSpace-*-win-x64-portable.zip
+            ${{ steps.packages.outputs.setup }}
+            ${{ steps.packages.outputs.portable }}
             artifacts/SHA256SUMS.txt
           generate_release_notes: true

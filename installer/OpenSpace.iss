@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\artifacts\publish\app"
@@ -10,9 +10,9 @@ AppId={{8F3B9F02-2C9E-4B1B-9E88-7E6D4A1F1001}
 AppName=Open Space
 AppVersion={#AppVersion}
 AppPublisher=Open Space Contributors
-AppPublisherURL=https://github.com/open-space/open-space
-AppSupportURL=https://github.com/open-space/open-space/issues
-AppUpdatesURL=https://github.com/open-space/open-space/releases
+AppPublisherURL=https://github.com/giorgiopennisi/open-space
+AppSupportURL=https://github.com/giorgiopennisi/open-space/issues
+AppUpdatesURL=https://github.com/giorgiopennisi/open-space/releases
 DefaultDirName={localappdata}\Programs\Open Space
 DefaultGroupName=Open Space
 PrivilegesRequired=lowest

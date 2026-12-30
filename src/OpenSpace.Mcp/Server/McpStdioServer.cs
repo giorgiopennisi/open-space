@@ -1,7 +1,5 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using OpenSpace.Mcp.Models;
 
 namespace OpenSpace.Mcp.Server;
 
@@ -40,22 +38,29 @@ public sealed class McpStdioServer
                 continue;
             }
 
-            if (msg is null)
+            var idNode = msg?["id"];
+            var validId = idNode is JsonValue id &&
+                (id.TryGetValue<string>(out _) || id.TryGetValue<long>(out _));
+            if (msg is null ||
+                msg["jsonrpc"] is not JsonValue version || !version.TryGetValue<string>(out var protocol) || protocol != "2.0" ||
+                msg["method"] is not JsonValue methodValue || !methodValue.TryGetValue<string>(out var method) || string.IsNullOrWhiteSpace(method) ||
+                (msg.ContainsKey("id") && !validId))
+            {
+                await WriteErrorAsync(output, validId ? idNode!.DeepClone() : null, -32600, "Invalid Request.").ConfigureAwait(false);
                 continue;
-
-            var idNode = msg["id"]?.DeepClone();
-            var method = msg["method"]?.GetValue<string>();
-            var @params = msg["params"] as JsonObject;
-
-            if (string.IsNullOrWhiteSpace(method))
-                continue;
+            }
 
             // Notifications have no id and require no response.
             if (idNode is null)
                 continue;
 
+            idNode = idNode.DeepClone();
             try
             {
+                var @params = msg["params"] as JsonObject;
+                if (msg["params"] is not null && @params is null)
+                    throw new ArgumentException("Expected params to be an object.");
+
                 JsonNode result = method switch
                 {
                     "initialize" => _dispatcher.HandleInitialize(@params),
@@ -71,6 +76,14 @@ public sealed class McpStdioServer
             {
                 await WriteErrorAsync(output, idNode, -32601, ex.Message).ConfigureAwait(false);
             }
+            catch (ArgumentException ex)
+            {
+                await WriteErrorAsync(output, idNode, -32602, ex.Message).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
             catch (Exception ex)
             {
                 await WriteErrorAsync(output, idNode, -32603, ex.Message).ConfigureAwait(false);
@@ -80,11 +93,12 @@ public sealed class McpStdioServer
 
     private async Task<JsonObject> DispatchToolCallAsync(JsonObject? @params, CancellationToken ct)
     {
-        var toolName = @params?["name"]?.GetValue<string>()
-            ?? throw new ArgumentException("tools/call requires 'name'.");
-        var arguments = @params?["arguments"] as JsonObject;
+        if (@params?["name"] is not JsonValue name || !name.TryGetValue<string>(out var toolName) || string.IsNullOrWhiteSpace(toolName))
+            throw new ArgumentException("tools/call requires a non-empty tool name.");
+        if (@params["arguments"] is not null && @params["arguments"] is not JsonObject)
+            throw new ArgumentException("tools/call requires arguments to be an object.");
 
-        var callResult = await _dispatcher.CallToolAsync(toolName, arguments, ct).ConfigureAwait(false);
+        var callResult = await _dispatcher.CallToolAsync(toolName, @params["arguments"] as JsonObject, ct).ConfigureAwait(false);
         var contentArray = new JsonArray();
         foreach (var item in callResult.Content)
         {

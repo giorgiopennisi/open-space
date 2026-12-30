@@ -16,12 +16,21 @@ public static class Program
         Console.InputEncoding = Encoding.UTF8;
         Console.OutputEncoding = new UTF8Encoding(false);
 
-        var options = ParseArgs(args);
+        McpServerOptions options;
+        try
+        {
+            options = ParseArgs(args);
+        }
+        catch (ArgumentException ex)
+        {
+            Console.Error.WriteLine($"[OpenSpace.Mcp] {ex.Message}");
+            return 2;
+        }
 
         var blocked = new BlockedAppsPolicy(options.ExtraBlockedApps);
         var elevation = new WindowsElevationDetector();
         var stop = new EmergencyStopController(options.StopEventName);
-        var limiter = new StepLimiter(options.MaxSteps);
+        using var limiter = new StepLimiter(options.MaxSteps, options.StepCounterName);
         var safety = new SafetyEngine(blocked, elevation, limiter, stop)
         {
             Mode = options.Mode
@@ -77,10 +86,13 @@ public static class Program
         var mode = SafetyMode.Supervised;
         string? pipeName = null;
         string? stopEvent = null;
+        string? stepCounter = null;
         var maxSteps = 20;
         var captureEnabled = false;
         int? monitorIndex = null;
+        string? displayName = null;
         long? windowHwnd = null;
+        uint? windowProcessId = null;
         var language = "it";
         var provider = "standalone";
         string? logFile = null;
@@ -102,17 +114,34 @@ public static class Program
                 case "--stop-event" when i + 1 < args.Length:
                     stopEvent = args[++i];
                     break;
+                case "--step-counter" when i + 1 < args.Length:
+                    stepCounter = args[++i];
+                    break;
                 case "--max-steps" when i + 1 < args.Length && int.TryParse(args[++i], out var n):
                     maxSteps = Math.Clamp(n, 1, 500);
                     break;
                 case "--capture-mode" when i + 1 < args.Length:
                     captureEnabled = string.Equals(args[++i], "enabled", StringComparison.OrdinalIgnoreCase);
                     break;
-                case "--capture-monitor" when i + 1 < args.Length && int.TryParse(args[++i], out var m):
+                case "--capture-monitor":
+                    if (i + 1 >= args.Length || !int.TryParse(args[++i], out var m) || m < 0)
+                        throw new ArgumentException("--capture-monitor requires a non-negative monitor index.");
                     monitorIndex = m;
                     break;
-                case "--capture-hwnd" when i + 1 < args.Length && long.TryParse(args[++i], out var h):
+                case "--capture-display":
+                    if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        throw new ArgumentException("--capture-display requires a display device name.");
+                    displayName = args[++i];
+                    break;
+                case "--capture-hwnd":
+                    if (i + 1 >= args.Length || !long.TryParse(args[++i], out var h) || h <= 0)
+                        throw new ArgumentException("--capture-hwnd requires a window handle.");
                     windowHwnd = h;
+                    break;
+                case "--capture-window-process":
+                    if (i + 1 >= args.Length || !uint.TryParse(args[++i], out var p) || p == 0)
+                        throw new ArgumentException("--capture-window-process requires a process ID.");
+                    windowProcessId = p;
                     break;
                 case "--language" when i + 1 < args.Length:
                     language = string.Equals(args[++i], "en", StringComparison.OrdinalIgnoreCase) ? "en" : "it";
@@ -132,15 +161,22 @@ public static class Program
             }
         }
 
+        if ((windowHwnd.HasValue && (monitorIndex.HasValue || displayName is not null)) ||
+            (monitorIndex.HasValue && displayName is not null) || (windowProcessId.HasValue && !windowHwnd.HasValue))
+            throw new ArgumentException("Select one capture target and pair --capture-window-process with --capture-hwnd.");
+
         return new McpServerOptions
         {
             Mode = mode,
             ApprovalPipeName = pipeName,
             StopEventName = stopEvent,
+            StepCounterName = stepCounter,
             MaxSteps = maxSteps,
             ScreenCaptureEnabled = captureEnabled,
             AllowedMonitorIndex = monitorIndex,
+            AllowedDisplayName = displayName,
             AllowedWindowHwnd = windowHwnd,
+            AllowedWindowProcessId = windowProcessId,
             Language = language,
             ProviderName = provider,
             LogFilePath = logFile,

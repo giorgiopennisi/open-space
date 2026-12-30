@@ -35,12 +35,14 @@ public sealed class ApprovalPipeClient : IApprovalRequester
 {
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
+    private readonly TimeSpan _responseTimeout;
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    public ApprovalPipeClient(string pipeName, TimeSpan? connectTimeout = null)
+    public ApprovalPipeClient(string pipeName, TimeSpan? connectTimeout = null, TimeSpan? responseTimeout = null)
     {
         _pipeName = pipeName;
         _connectTimeout = connectTimeout ?? TimeSpan.FromSeconds(5);
+        _responseTimeout = responseTimeout ?? TimeSpan.FromMinutes(2);
     }
 
     public async Task<ApprovalResponseMessage> RequestApprovalAsync(
@@ -59,13 +61,15 @@ public sealed class ApprovalPipeClient : IApprovalRequester
             connectCts.CancelAfter(_connectTimeout);
             await pipe.ConnectAsync(connectCts.Token).ConfigureAwait(false);
 
+            using var responseCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            responseCts.CancelAfter(_responseTimeout);
             using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
             using var reader = new StreamReader(pipe, Encoding.UTF8, leaveOpen: true);
 
             var payload = JsonSerializer.Serialize(request, JsonOpts);
-            await writer.WriteLineAsync(payload.AsMemory(), cancellationToken).ConfigureAwait(false);
+            await writer.WriteLineAsync(payload.AsMemory(), responseCts.Token).ConfigureAwait(false);
 
-            var responseLine = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            var responseLine = await reader.ReadLineAsync(responseCts.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(responseLine))
                 return new ApprovalResponseMessage(request.RequestId, Approved: false, Note: "empty_response");
 
@@ -77,7 +81,9 @@ public sealed class ApprovalPipeClient : IApprovalRequester
         }
         catch (OperationCanceledException)
         {
-            return new ApprovalResponseMessage(request.RequestId, Approved: false, EmergencyStop: true, Note: "cancelled");
+            return new ApprovalResponseMessage(request.RequestId, Approved: false,
+                EmergencyStop: cancellationToken.IsCancellationRequested,
+                Note: cancellationToken.IsCancellationRequested ? "cancelled" : "approval_timeout");
         }
         catch (Exception ex)
         {

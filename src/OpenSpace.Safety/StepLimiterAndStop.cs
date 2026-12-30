@@ -1,14 +1,27 @@
+using System.IO.MemoryMappedFiles;
+
 namespace OpenSpace.Safety;
 
-public sealed class StepLimiter
+public sealed class StepLimiter : IDisposable
 {
+    private readonly MemoryMappedFile? _sharedFile;
+    private readonly MemoryMappedViewAccessor? _sharedSteps;
+    private readonly Mutex? _sharedLock;
     private int _maxSteps;
     private int _currentSteps;
     private long _estimatedTokens;
 
-    public StepLimiter(int maxSteps = 20)
+    public StepLimiter(int maxSteps = 20, string? sharedName = null)
     {
         _maxSteps = ClampMaxSteps(maxSteps);
+        if (sharedName is not null)
+        {
+            if (!OperatingSystem.IsWindows())
+                throw new PlatformNotSupportedException("Shared step limits require Windows.");
+            _sharedFile = MemoryMappedFile.CreateOrOpen(sharedName, sizeof(int));
+            _sharedSteps = _sharedFile.CreateViewAccessor(0, sizeof(int));
+            _sharedLock = new Mutex(initiallyOwned: false, sharedName + ".lock");
+        }
     }
 
     public int MaxSteps
@@ -17,12 +30,19 @@ public sealed class StepLimiter
         set => Volatile.Write(ref _maxSteps, ClampMaxSteps(value));
     }
 
-    public int CurrentSteps => Volatile.Read(ref _currentSteps);
+    public int CurrentSteps => _sharedSteps is null ? Volatile.Read(ref _currentSteps) : UpdateSharedSteps().Current;
     public long EstimatedTokens => Volatile.Read(ref _estimatedTokens);
     public bool IsExceeded => CurrentSteps >= MaxSteps;
 
     public bool TryConsumeStep(out int stepNumber)
     {
+        if (_sharedSteps is not null)
+        {
+            var (previous, current) = UpdateSharedSteps(value => value < MaxSteps ? value + 1 : value);
+            stepNumber = current;
+            return current > previous;
+        }
+
         while (true)
         {
             var current = Volatile.Read(ref _currentSteps);
@@ -49,8 +69,43 @@ public sealed class StepLimiter
 
     public void Reset()
     {
-        Volatile.Write(ref _currentSteps, 0);
+        ResetSteps();
         Volatile.Write(ref _estimatedTokens, 0);
+    }
+
+    public void ResetSteps()
+    {
+        if (_sharedSteps is null)
+            Volatile.Write(ref _currentSteps, 0);
+        else
+            UpdateSharedSteps(_ => 0);
+    }
+
+    private (int Previous, int Current) UpdateSharedSteps(Func<int, int>? update = null)
+    {
+        try { _sharedLock!.WaitOne(); }
+        catch (AbandonedMutexException) { }
+        try
+        {
+            var previous = _sharedSteps!.ReadInt32(0);
+            if (update is null)
+                return (previous, previous);
+
+            var current = update(previous);
+            _sharedSteps.Write(0, current);
+            return (previous, current);
+        }
+        finally
+        {
+            _sharedLock!.ReleaseMutex();
+        }
+    }
+
+    public void Dispose()
+    {
+        _sharedSteps?.Dispose();
+        _sharedFile?.Dispose();
+        _sharedLock?.Dispose();
     }
 
     private static int ClampMaxSteps(int value) => Math.Clamp(value, 1, 500);

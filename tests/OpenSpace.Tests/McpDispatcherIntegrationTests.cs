@@ -17,9 +17,10 @@ public sealed class McpDispatcherIntegrationTests
             [new CaptureTargetDisplay(0, "\\\\.\\DISPLAY1", 0, 0, 1920, 1080, true, 1)];
         public IReadOnlyList<WindowTargetInfo> ListWindows() => [ActiveWindow];
         public WindowTargetInfo? GetWindowAtPoint(int x, int y) => ActiveWindow;
+        public WindowTargetInfo? GetWindowAtCursor() => ActiveWindow;
         public WindowTargetInfo? GetForegroundWindowInfo() => ActiveWindow;
         public WindowTargetInfo? GetWindowInfo(nint hwnd) => ActiveWindow;
-        public Task<CapturedImageResult> CaptureScreenAsync(int? monitorIndex, CancellationToken ct) =>
+        public Task<CapturedImageResult> CaptureScreenAsync(int? monitorIndex, CancellationToken ct, string? displayName = null) =>
             Task.FromResult(new CapturedImageResult(FakePng, 1920, 1080, 0, 0, "Fake", "Display 0"));
         public Task<CapturedImageResult> CaptureWindowAsync(nint hwnd, CancellationToken ct) =>
             Task.FromResult(new CapturedImageResult(FakePng, 800, 600, 0, 0, "Fake", ActiveWindow.Title));
@@ -46,7 +47,7 @@ public sealed class McpDispatcherIntegrationTests
             UntrustedContentGuard.SanitizeAndWrap(Text, "fake_ui");
     }
 
-    private sealed class StaticApprover(bool approve) : IApprovalRequester
+    private sealed class StaticApprover(bool approve, Action? onRequest = null) : IApprovalRequester
     {
         public int Calls { get; private set; }
         public ApprovalRequestMessage? LastRequest { get; private set; }
@@ -54,6 +55,7 @@ public sealed class McpDispatcherIntegrationTests
         {
             Calls++;
             LastRequest = request;
+            onRequest?.Invoke();
             return Task.FromResult(new ApprovalResponseMessage(request.RequestId, approve));
         }
     }
@@ -153,6 +155,92 @@ public sealed class McpDispatcherIntegrationTests
     }
 
     [Fact]
+    public async Task NamedPipeApproval_TimesOutWhenTheDialogDoesNotRespond()
+    {
+        var pipeName = $"OpenSpace.TestPipe.{Guid.NewGuid():N}";
+        await using var server = new ApprovalPipeServer(pipeName, async (req, ct) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new ApprovalResponseMessage(req.RequestId, Approved: false);
+        });
+        server.Start();
+
+        var client = new ApprovalPipeClient(pipeName, responseTimeout: TimeSpan.FromMilliseconds(150));
+        var reply = await client.RequestApprovalAsync(new ApprovalRequestMessage("timeout", "click", "Notepad", "Medium", "it", "en"));
+        Assert.False(reply.Approved);
+        Assert.False(reply.EmergencyStop);
+        Assert.Equal("approval_timeout", reply.Note);
+    }
+
+    [Fact]
+    public async Task ApprovedClick_IsDiscardedWhenTheWindowChanges()
+    {
+        var window = new WindowTargetInfo(100, "Notepad", "notepad", null, "Notepad", 0, 0, 800, 600, false, false, null);
+        var capture = new FakeCapture(window);
+        var input = new FakeInput();
+        var safety = new SafetyEngine(elevationDetector: new FakeElevationDetector());
+        var dispatcher = new McpToolDispatcher(capture, input, new FakeUia("OK"), safety,
+            new StaticApprover(approve: true, () => capture.ActiveWindow = window with { Hwnd = 101, Title = "Other document" }),
+            new JsonlActionLog(Path.GetTempFileName()), new McpServerOptions());
+
+        var result = await dispatcher.CallToolAsync("click", new JsonObject { ["x"] = 20, ["y"] = 30 }, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Empty(input.Executed);
+        Assert.Equal(0, safety.StepLimiter.CurrentSteps);
+    }
+
+    [Fact]
+    public async Task StopDuringApproval_LeavesInputUntouched()
+    {
+        var window = new WindowTargetInfo(100, "Notepad", "notepad", null, "Notepad", 0, 0, 800, 600, false, false, null);
+        var input = new FakeInput();
+        using var stop = new EmergencyStopController();
+        var safety = new SafetyEngine(elevationDetector: new FakeElevationDetector(), emergencyStop: stop);
+        var dispatcher = new McpToolDispatcher(new FakeCapture(window), input, new FakeUia("OK"), safety,
+            new StaticApprover(approve: true, () => stop.Trigger("test stop")),
+            new JsonlActionLog(Path.GetTempFileName()), new McpServerOptions());
+
+        var result = await dispatcher.CallToolAsync("click", new JsonObject { ["x"] = 20, ["y"] = 30 }, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Empty(input.Executed);
+        Assert.Equal(0, safety.StepLimiter.CurrentSteps);
+    }
+
+    [Fact]
+    public async Task DisplayPermission_CoversOnlyWindowsWithinTheSelectedDisplay()
+    {
+        var window = new WindowTargetInfo(100, "Notepad", "notepad", null, "Notepad", 1600, 0, 800, 600, false, false, null);
+        var dispatcher = new McpToolDispatcher(new FakeCapture(window), new FakeInput(), new FakeUia("OK"),
+            new SafetyEngine(elevationDetector: new FakeElevationDetector()),
+            new StaticApprover(false), new JsonlActionLog(Path.GetTempFileName()),
+            new McpServerOptions { ScreenCaptureEnabled = true, AllowedMonitorIndex = 0 });
+
+        var capture = await dispatcher.CallToolAsync("capture_window", new JsonObject { ["hwnd"] = 100L }, CancellationToken.None);
+        var tree = await dispatcher.CallToolAsync("get_ui_tree", new JsonObject { ["hwnd"] = 100L }, CancellationToken.None);
+
+        Assert.True(capture.IsError);
+        Assert.DoesNotContain(capture.Content, content => content.Type == "image");
+        Assert.True(tree.IsError);
+    }
+
+    [Fact]
+    public async Task WindowPermission_DoesNotFollowAReassignedHandle()
+    {
+        var window = new WindowTargetInfo(100, "Notepad", "notepad", null, "Notepad", 0, 0, 800, 600, false, false, null, ProcessId: 200);
+        var dispatcher = new McpToolDispatcher(new FakeCapture(window), new FakeInput(), new FakeUia("OK"),
+            new SafetyEngine(elevationDetector: new FakeElevationDetector()),
+            new StaticApprover(false), new JsonlActionLog(Path.GetTempFileName()),
+            new McpServerOptions { ScreenCaptureEnabled = true, AllowedWindowHwnd = 100, AllowedWindowProcessId = 199 });
+
+        var result = await dispatcher.CallToolAsync("capture_screen", new JsonObject(), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.DoesNotContain(result.Content, content => content.Type == "image");
+    }
+
+    [Fact]
     public async Task StdioServer_HandlesInitializeAndToolsList()
     {
         var win = new WindowTargetInfo(100, "Notepad", "notepad", null, "Notepad", 0, 0, 800, 600, false, false, null);
@@ -182,5 +270,28 @@ public sealed class McpDispatcherIntegrationTests
         var tools = toolsJson["result"]!["tools"]!.AsArray();
         Assert.Contains(tools, t => t!["name"]!.GetValue<string>() == "capture_screen");
         Assert.Contains(tools, t => t!["name"]!.GetValue<string>() == "click");
+    }
+
+    [Fact]
+    public async Task StdioServer_ReportsInvalidMessagesAndKeepsReading()
+    {
+        var window = new WindowTargetInfo(100, "Notepad", "notepad", null, "Notepad", 0, 0, 800, 600, false, false, null);
+        var dispatcher = new McpToolDispatcher(new FakeCapture(window), new FakeInput(), new FakeUia("OK"),
+            new SafetyEngine(elevationDetector: new FakeElevationDetector()),
+            new StaticApprover(false), new JsonlActionLog(Path.GetTempFileName()), new McpServerOptions());
+        using var input = new StringReader(string.Join('\n',
+            """{"jsonrpc":"2.0","id":1,"method":false}""",
+            """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"click","arguments":[]}}""",
+            """{"jsonrpc":"2.0","id":"ping","method":"ping"}"""));
+        using var output = new StringWriter();
+
+        await new McpStdioServer(dispatcher).RunAsync(input, output, CancellationToken.None);
+
+        var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonNode.Parse(line)!).ToArray();
+        Assert.Equal(3, replies.Length);
+        Assert.Equal(-32600, replies[0]["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(-32602, replies[1]["error"]!["code"]!.GetValue<int>());
+        Assert.Equal("ping", replies[2]["id"]!.GetValue<string>());
+        Assert.IsType<JsonObject>(replies[2]["result"]);
     }
 }

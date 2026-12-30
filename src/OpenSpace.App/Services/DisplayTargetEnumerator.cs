@@ -24,7 +24,8 @@ public static class DisplayTargetEnumerator
                 items.Add(new CaptureTargetChoice(
                     $"[Display {idx}]{prim} {mi.szDevice} ({w}x{h})",
                     IsWindow: false,
-                    MonitorIndex: idx));
+                    MonitorIndex: idx,
+                    MonitorDeviceName: mi.szDevice));
                 idx++;
             }
             return true;
@@ -47,11 +48,12 @@ public static class DisplayTargetEnumerator
             if (string.IsNullOrWhiteSpace(title))
                 return true;
 
-            GetWindowRect(hwnd, out var rect);
-            if (rect.Right - rect.Left < 40 || rect.Bottom - rect.Top < 40)
+            if (!GetWindowRect(hwnd, out var rect) || rect.Right - rect.Left < 40 || rect.Bottom - rect.Top < 40)
                 return true;
 
             _ = GetWindowThreadProcessId(hwnd, out var pid);
+            if (pid == 0)
+                return true;
             string procName = string.Empty;
             try
             {
@@ -73,7 +75,8 @@ public static class DisplayTargetEnumerator
             items.Add(new CaptureTargetChoice(
                 $"[Window] {title} ({procName})",
                 IsWindow: true,
-                WindowHwnd: hwnd.ToInt64()));
+                WindowHwnd: hwnd.ToInt64(),
+                WindowProcessId: pid));
             return true;
         }
 

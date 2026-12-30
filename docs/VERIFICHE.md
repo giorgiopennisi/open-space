@@ -1,5 +1,18 @@
 # Verifiche di Open Space
 
+## Versione 1.0.1
+
+Collaudo del 30 dicembre 2026 su Windows x64 con .NET SDK `10.0.405`.
+
+- Build Release della soluzione, dell'app `win-x64` e del server MCP `win-x64` riuscite con zero errori e avvisi. Suite xUnit con 72 test superati su 72.
+- Archivio portatile autonomo estratto e verificato. L'app si è avviata con cattura spenta, e il pulsante STOP ha aggiornato lo stato dell'interfaccia.
+- Il server MCP dell'archivio ha risposto all'inizializzazione con BOM UTF-8 e ha esposto 14 strumenti. Windows Graphics Capture ha prodotto un PNG decodificabile della sola finestra di collaudo.
+- Sei azioni MCP con conferma tramite named pipe sono riuscite su una finestra di prova. Il test ha verificato la messa a fuoco con un clic, la digitazione Unicode, la selezione con `Ctrl+A`, il clic sulla lista, lo scorrimento e il salvataggio del testo in un file temporaneo. Il segnale STOP ha rifiutato il clic successivo e il contatore condiviso è rimasto a sei.
+
+Il collaudo operativo ha usato una finestra locale e un gestore di approvazione dedicato al test. L'accesso e i turni con account reali dei provider restano da collaudare.
+
+## Verifiche iniziali
+
 Verifiche ripetute su Windows x64 il 28 dicembre 2026 con .NET SDK `10.0.405`. Il [PDF di progetto](Open%20Space%20progetto%20a%20fasi.pdf) descrive le fasi 0–7 e i rispettivi criteri di collaudo.
 
 ## Compilazione e test automatici

@@ -18,11 +18,15 @@ public sealed class CodexAppServerProvider : IAgentProvider
     private string? _executablePath;
     private string? _threadId;
     private string? _activeTurnId;
+    private string? _lastCompletedTurnId;
     private string? _selectedModel;
+    private long _reportedTokens;
+    private readonly object _turnLock = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<AgentApprovalResponse>> _pendingApprovals = new();
 
     public ProviderKind Kind => ProviderKind.CodexAppServer;
     public string DisplayName => "ChatGPT (Codex app-server)";
+    public bool IsSessionActive => _threadId is not null && _transport is { HasExited: false };
     public event EventHandler<ProviderEvent>? EventReceived;
 
     public async Task<ProviderDetectionResult> DetectAsync(CancellationToken ct = default)
@@ -35,13 +39,15 @@ public sealed class CodexAppServerProvider : IAgentProvider
                 "codex non trovato. Installa Codex CLI ufficiale per collegare ChatGPT.");
         }
 
-        var (_, verOut, _) = await OfficialCliLocator.RunShortCommandAsync(
+        var (versionExit, verOut, _) = await OfficialCliLocator.RunShortCommandAsync(
             _executablePath, "--version", TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
-        var (_, loginOut, loginErr) = await OfficialCliLocator.RunShortCommandAsync(
+        if (versionExit != 0)
+            return new ProviderDetectionResult(Kind, true, _executablePath, null, ProviderStatus.Error, "Impossibile leggere la versione di Codex.");
+        var (loginExit, loginOut, loginErr) = await OfficialCliLocator.RunShortCommandAsync(
             _executablePath, "login status", TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
 
         var statusText = $"{loginOut}\n{loginErr}".Trim();
-        var signedIn = statusText.Contains("Logged in", StringComparison.OrdinalIgnoreCase);
+        var signedIn = loginExit == 0 && statusText.Contains("Logged in", StringComparison.OrdinalIgnoreCase);
 
         return new ProviderDetectionResult(
             Kind, true, _executablePath, verOut.Trim(),
@@ -62,16 +68,26 @@ public sealed class CodexAppServerProvider : IAgentProvider
         // Start temporary app-server to invoke official account/login/start (type=chatgpt).
         if (_transport is null || _transport.HasExited)
         {
-            var psi = new ProcessStartInfo { FileName = _executablePath };
-            psi.ArgumentList.Add("app-server");
-            psi.ArgumentList.Add("--stdio");
-            _transport = new JsonRpcStdioTransport(psi)
+            var oldTransport = _transport;
+            _transport = null;
+            if (oldTransport is not null)
+                await oldTransport.DisposeAsync().ConfigureAwait(false);
+            var loginTransport = new JsonRpcStdioTransport(CreateStartInfo(_executablePath))
             {
                 NotificationHandler = HandleNotificationAsync,
                 ServerRequestHandler = HandleServerRequestAsync
             };
-            _transport.StartReading();
-            await InitializeAsync(ct).ConfigureAwait(false);
+            try
+            {
+                loginTransport.StartReading();
+                await InitializeAsync(loginTransport, ct).ConfigureAwait(false);
+                _transport = loginTransport;
+            }
+            catch
+            {
+                await loginTransport.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
 
         var resp = await _transport.SendRequestAsync("account/login/start", new JsonObject
@@ -80,11 +96,10 @@ public sealed class CodexAppServerProvider : IAgentProvider
         }, TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
 
         var authUrl = resp["authUrl"]?.GetValue<string>();
-        if (!string.IsNullOrEmpty(authUrl))
-        {
-            Emit(new LoginUrlEvent(authUrl, "Completa l'accesso ChatGPT nel browser."));
-            try { Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true }); } catch { }
-        }
+        if (!Uri.TryCreate(authUrl, UriKind.Absolute, out var loginUri) || loginUri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException("Codex non ha restituito un URL HTTPS per il login.");
+        Emit(new LoginUrlEvent(loginUri.AbsoluteUri, "Completa l'accesso ChatGPT nel browser."));
+        try { Process.Start(new ProcessStartInfo(loginUri.AbsoluteUri) { UseShellExecute = true }); } catch { }
         Emit(new StatusEvent(ProviderStatus.WaitingForCode, "Accesso ChatGPT in corso nel browser..."));
     }
 
@@ -93,17 +108,32 @@ public sealed class CodexAppServerProvider : IAgentProvider
 
     public async Task<IReadOnlyList<AgentModelInfo>> ListModelsAsync(CancellationToken ct = default)
     {
-        if (_transport is null || _transport.HasExited)
-        {
-            return
-            [
-                new AgentModelInfo("default", "Modello predefinito account ChatGPT", IsDefault: true)
-            ];
-        }
+        var transport = _transport;
+        if (transport is { HasExited: false })
+            return await QueryModelsAsync(transport, ct).ConfigureAwait(false);
+
+        _executablePath ??= OfficialCliLocator.FindExecutable(Kind);
+        if (_executablePath is null)
+            return DefaultModels();
 
         try
         {
-            var resp = await _transport.SendRequestAsync("model/list", new JsonObject(), TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            await using var modelTransport = new JsonRpcStdioTransport(CreateStartInfo(_executablePath));
+            modelTransport.StartReading();
+            await InitializeAsync(modelTransport, ct).ConfigureAwait(false);
+            return await QueryModelsAsync(modelTransport, ct).ConfigureAwait(false);
+        }
+        catch when (!ct.IsCancellationRequested)
+        {
+            return DefaultModels();
+        }
+    }
+
+    private static async Task<IReadOnlyList<AgentModelInfo>> QueryModelsAsync(JsonRpcStdioTransport transport, CancellationToken ct)
+    {
+        try
+        {
+            var resp = await transport.SendRequestAsync("model/list", new JsonObject(), TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
             var list = new List<AgentModelInfo>();
             if (resp["data"] is JsonArray arr)
             {
@@ -120,11 +150,22 @@ public sealed class CodexAppServerProvider : IAgentProvider
             if (list.Count > 0)
                 return list;
         }
-        catch
+        catch when (!ct.IsCancellationRequested)
         {
         }
 
-        return [new AgentModelInfo("default", "Modello predefinito account ChatGPT", IsDefault: true)];
+        return DefaultModels();
+    }
+
+    private static IReadOnlyList<AgentModelInfo> DefaultModels() =>
+        [new AgentModelInfo("default", "Modello predefinito account ChatGPT", IsDefault: true)];
+
+    private static ProcessStartInfo CreateStartInfo(string executable)
+    {
+        var psi = new ProcessStartInfo { FileName = executable };
+        psi.ArgumentList.Add("app-server");
+        psi.ArgumentList.Add("--stdio");
+        return psi;
     }
 
     public async Task StartSessionAsync(ProviderSessionOptions options, CancellationToken ct = default)
@@ -139,13 +180,8 @@ public sealed class CodexAppServerProvider : IAgentProvider
             ? options.WorkingDirectory
             : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        var psi = new ProcessStartInfo
-        {
-            FileName = _executablePath,
-            WorkingDirectory = cwd
-        };
-        psi.ArgumentList.Add("app-server");
-        psi.ArgumentList.Add("--stdio");
+        var psi = CreateStartInfo(_executablePath);
+        psi.WorkingDirectory = cwd;
 
         if (options.McpServer is not null)
         {
@@ -157,15 +193,19 @@ public sealed class CodexAppServerProvider : IAgentProvider
             psi.ArgumentList.Add($"mcp_servers.open_space.args=[{argsToml}]");
         }
 
-        _transport = new JsonRpcStdioTransport(psi)
+        var transport = new JsonRpcStdioTransport(psi)
         {
             NotificationHandler = HandleNotificationAsync,
             ServerRequestHandler = HandleServerRequestAsync,
-            StderrLineHandler = line => Emit(new ProviderErrorEvent($"[codex] {line}"))
+            StderrLineHandler = line => Emit(new ProviderErrorEvent($"[codex] {line}")),
+            Disconnected = () =>
+            {
+                Emit(new ProviderErrorEvent("La connessione a Codex è terminata."));
+                Emit(new TurnCompletedEvent("disconnected"));
+            }
         };
-        _transport.StartReading();
-
-        await InitializeAsync(ct).ConfigureAwait(false);
+        _transport = transport;
+        transport.StartReading();
 
         var startParams = new JsonObject
         {
@@ -176,11 +216,20 @@ public sealed class CodexAppServerProvider : IAgentProvider
         if (!string.IsNullOrWhiteSpace(_selectedModel))
             startParams["model"] = _selectedModel;
 
-        var threadResp = await _transport.SendRequestAsync("thread/start", startParams, TimeSpan.FromSeconds(25), ct).ConfigureAwait(false);
-        _threadId = threadResp["thread"]?["id"]?.GetValue<string>()
-            ?? throw new InvalidOperationException("Codex app-server non ha restituito thread.id.");
-
-        Emit(new StatusEvent(ProviderStatus.Ready, $"Sessione ChatGPT (codex app-server) pronta — modello: {threadResp["model"]?.GetValue<string>() ?? "default"}."));
+        try
+        {
+            await InitializeAsync(transport, ct).ConfigureAwait(false);
+            var threadResp = await transport.SendRequestAsync("thread/start", startParams, TimeSpan.FromSeconds(25), ct).ConfigureAwait(false);
+            _threadId = threadResp["thread"]?["id"]?.GetValue<string>()
+                ?? throw new InvalidOperationException("Codex app-server non ha restituito thread.id.");
+            Emit(new StatusEvent(ProviderStatus.Ready, $"Sessione ChatGPT (codex app-server) pronta — modello: {threadResp["model"]?.GetValue<string>() ?? "default"}."));
+        }
+        catch
+        {
+            _transport = null;
+            await transport.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     public async Task SendPromptAsync(string prompt, CancellationToken ct = default)
@@ -205,7 +254,13 @@ public sealed class CodexAppServerProvider : IAgentProvider
             turnParams["model"] = _selectedModel;
 
         var resp = await _transport.SendRequestAsync("turn/start", turnParams, TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
-        _activeTurnId = resp["turn"]?["id"]?.GetValue<string>();
+        var id = resp["turn"]?["id"]?.GetValue<string>()
+            ?? throw new InvalidOperationException("Codex app-server non ha restituito turn.id.");
+        var status = resp["turn"]?["status"]?.GetValue<string>();
+        if (status is "completed" or "interrupted" or "failed")
+            CompleteTurn(id, status);
+        else
+            SetActiveTurn(id);
     }
 
     public async Task SteerAsync(string correction, CancellationToken ct = default)
@@ -213,12 +268,13 @@ public sealed class CodexAppServerProvider : IAgentProvider
         if (_transport is null || _threadId is null)
             return;
 
-        if (!string.IsNullOrEmpty(_activeTurnId))
+        var turnId = _activeTurnId;
+        if (!string.IsNullOrEmpty(turnId))
         {
             await _transport.SendRequestAsync("turn/steer", new JsonObject
             {
                 ["threadId"] = _threadId,
-                ["expectedTurnId"] = _activeTurnId,
+                ["expectedTurnId"] = turnId,
                 ["input"] = new JsonArray
                 {
                     new JsonObject { ["type"] = "text", ["text"] = correction }
@@ -227,7 +283,7 @@ public sealed class CodexAppServerProvider : IAgentProvider
         }
         else
         {
-            await SendPromptAsync(correction, ct).ConfigureAwait(false);
+            throw new InvalidOperationException("Non c'è un turno Codex attivo da correggere.");
         }
     }
 
@@ -236,14 +292,17 @@ public sealed class CodexAppServerProvider : IAgentProvider
         foreach (var kv in _pendingApprovals)
             kv.Value.TrySetResult(new AgentApprovalResponse(kv.Key, Approved: false, CancelTurn: true));
 
-        if (_transport is not null && _threadId is not null && _activeTurnId is not null)
+        var transport = _transport;
+        var threadId = _threadId;
+        var turnId = _activeTurnId;
+        if (transport is { HasExited: false } && threadId is not null && turnId is not null)
         {
             try
             {
-                await _transport.SendRequestAsync("turn/interrupt", new JsonObject
+                await transport.SendRequestAsync("turn/interrupt", new JsonObject
                 {
-                    ["threadId"] = _threadId,
-                    ["turnId"] = _activeTurnId
+                    ["threadId"] = threadId,
+                    ["turnId"] = turnId
                 }, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
             }
             catch
@@ -261,25 +320,28 @@ public sealed class CodexAppServerProvider : IAgentProvider
 
     public async Task StopSessionAsync(CancellationToken ct = default)
     {
-        await InterruptAsync(ct).ConfigureAwait(false);
-        if (_transport is not null)
-        {
-            await _transport.DisposeAsync().ConfigureAwait(false);
-            _transport = null;
-        }
+        var transport = _transport;
+        _transport = null;
         _threadId = null;
-        _activeTurnId = null;
+        if (transport is not null)
+            await transport.DisposeAsync().ConfigureAwait(false);
+        lock (_turnLock)
+        {
+            _activeTurnId = null;
+            _lastCompletedTurnId = null;
+        }
+        _reportedTokens = 0;
     }
 
-    private async Task InitializeAsync(CancellationToken ct)
+    private static async Task InitializeAsync(JsonRpcStdioTransport transport, CancellationToken ct)
     {
-        await _transport!.SendRequestAsync("initialize", new JsonObject
+        await transport.SendRequestAsync("initialize", new JsonObject
         {
             ["clientInfo"] = new JsonObject
             {
                 ["name"] = "open-space",
                 ["title"] = "Open Space",
-                ["version"] = "1.0.0"
+                ["version"] = typeof(CodexAppServerProvider).Assembly.GetName().Version!.ToString(3)
             },
             ["capabilities"] = new JsonObject
             {
@@ -287,7 +349,7 @@ public sealed class CodexAppServerProvider : IAgentProvider
             }
         }, TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
 
-        await _transport.SendNotificationAsync("initialized", new JsonObject(), ct).ConfigureAwait(false);
+        await transport.SendNotificationAsync("initialized", new JsonObject(), ct).ConfigureAwait(false);
     }
 
     private Task HandleNotificationAsync(string method, JsonObject? @params, CancellationToken ct)
@@ -301,18 +363,23 @@ public sealed class CodexAppServerProvider : IAgentProvider
                 break;
 
             case "turn/started":
-                _activeTurnId = @params?["turn"]?["id"]?.GetValue<string>() ?? _activeTurnId;
+                if (@params?["turn"]?["id"]?.GetValue<string>() is { } startedId)
+                    SetActiveTurn(startedId);
                 break;
 
             case "turn/completed":
-                _activeTurnId = null;
-                Emit(new TurnCompletedEvent(@params?["turn"]?["status"]?.GetValue<string>()));
+                if (@params?["turn"]?["id"]?.GetValue<string>() is { } completedId)
+                    CompleteTurn(completedId, @params["turn"]?["status"]?.GetValue<string>());
                 break;
 
             case "thread/tokenUsage/updated":
                 var total = @params?["tokenUsage"]?["total"]?["totalTokens"]?.GetValue<long>() ?? 0;
-                if (total > 0)
-                    Emit(new UsageEvent(total));
+                if (total > _reportedTokens)
+                {
+                    var deltaTokens = total - _reportedTokens;
+                    _reportedTokens = total;
+                    Emit(new UsageEvent(deltaTokens));
+                }
                 break;
 
             case "account/login/completed":
@@ -328,6 +395,28 @@ public sealed class CodexAppServerProvider : IAgentProvider
                 break;
         }
         return Task.CompletedTask;
+    }
+
+    private void SetActiveTurn(string id)
+    {
+        lock (_turnLock)
+        {
+            if (_lastCompletedTurnId != id)
+                _activeTurnId = id;
+        }
+    }
+
+    private void CompleteTurn(string id, string? status)
+    {
+        lock (_turnLock)
+        {
+            if (_lastCompletedTurnId == id)
+                return;
+            _lastCompletedTurnId = id;
+            if (_activeTurnId == id)
+                _activeTurnId = null;
+        }
+        Emit(new TurnCompletedEvent(status));
     }
 
     private async Task<JsonNode> HandleServerRequestAsync(JsonNode id, string method, JsonObject? @params, CancellationToken ct)

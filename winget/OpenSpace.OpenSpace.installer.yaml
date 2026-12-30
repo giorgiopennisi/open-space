@@ -14,8 +14,7 @@ UpgradeBehavior: install
 ReleaseDate: 2026-12-28
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/open-space/open-space/releases/download/v1.0.0/OpenSpace-Setup-1.0.0-x64.exe
-    # Replace with real SHA-256 produced by .github/workflows/release.yml before submitting to winget-pkgs
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerUrl: https://github.com/giorgiopennisi/open-space/releases/download/v1.0.0/OpenSpace-Setup-1.0.0-x64.exe
+    InstallerSha256: 02CECA8C366611D1A38A47809B77CE275AA3823D8114F7E20050340BCFE02B97
 ManifestType: installer
 ManifestVersion: 1.9.0

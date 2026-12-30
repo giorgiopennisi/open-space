@@ -17,6 +17,7 @@ public sealed partial class VoiceCommandService : IAsyncDisposable
     public event EventHandler<string>? HypothesisReceived;
     public event EventHandler<string>? PhraseRecognized;
     public event EventHandler<string>? ErrorOccurred;
+    public event EventHandler? ListeningEnded;
 
     public static bool IsStopCommand(string? text)
     {
@@ -29,6 +30,8 @@ public sealed partial class VoiceCommandService : IAsyncDisposable
     {
         if (_isListening)
             return true;
+        if (_recognizer is not null)
+            await StopListeningAsync().ConfigureAwait(false);
 
         try
         {
@@ -49,6 +52,7 @@ public sealed partial class VoiceCommandService : IAsyncDisposable
             if (compile.Status != SpeechRecognitionResultStatus.Success)
             {
                 ErrorOccurred?.Invoke(this, $"Speech compile failed: {compile.Status}");
+                await StopListeningAsync().ConfigureAwait(false);
                 return false;
             }
 
@@ -62,7 +66,8 @@ public sealed partial class VoiceCommandService : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            ErrorOccurred?.Invoke(this, ex.Message);
+            if (!ct.IsCancellationRequested)
+                ErrorOccurred?.Invoke(this, ex.Message);
             await StopListeningAsync().ConfigureAwait(false);
             return false;
         }
@@ -71,23 +76,23 @@ public sealed partial class VoiceCommandService : IAsyncDisposable
     public async Task StopListeningAsync()
     {
         _isListening = false;
-        if (_recognizer is null)
+        var recognizer = Interlocked.Exchange(ref _recognizer, null);
+        if (recognizer is null)
             return;
 
         try
         {
-            _recognizer.HypothesisGenerated -= OnHypothesis;
-            _recognizer.ContinuousRecognitionSession.ResultGenerated -= OnResultGenerated;
-            _recognizer.ContinuousRecognitionSession.Completed -= OnCompleted;
-            await _recognizer.ContinuousRecognitionSession.StopAsync().AsTask().ConfigureAwait(false);
+            recognizer.HypothesisGenerated -= OnHypothesis;
+            recognizer.ContinuousRecognitionSession.ResultGenerated -= OnResultGenerated;
+            recognizer.ContinuousRecognitionSession.Completed -= OnCompleted;
+            await recognizer.ContinuousRecognitionSession.StopAsync().AsTask().ConfigureAwait(false);
         }
         catch
         {
         }
         finally
         {
-            _recognizer.Dispose();
-            _recognizer = null;
+            recognizer.Dispose();
         }
     }
 
@@ -108,6 +113,7 @@ public sealed partial class VoiceCommandService : IAsyncDisposable
     private void OnCompleted(SpeechContinuousRecognitionSession sender, SpeechContinuousRecognitionCompletedEventArgs args)
     {
         _isListening = false;
+        ListeningEnded?.Invoke(this, EventArgs.Empty);
     }
 
     public async ValueTask DisposeAsync() => await StopListeningAsync().ConfigureAwait(false);

@@ -73,6 +73,7 @@ public interface IAgentProvider : IAsyncDisposable
 {
     ProviderKind Kind { get; }
     string DisplayName { get; }
+    bool IsSessionActive { get; }
     event EventHandler<ProviderEvent>? EventReceived;
 
     Task<ProviderDetectionResult> DetectAsync(CancellationToken ct = default);

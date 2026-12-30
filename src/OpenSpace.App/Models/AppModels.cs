@@ -60,7 +60,9 @@ public sealed record CaptureTargetChoice(
     bool IsWindow,
     int? MonitorIndex = null,
     long? WindowHwnd = null,
-    bool IsBlocked = false)
+    bool IsBlocked = false,
+    string? MonitorDeviceName = null,
+    uint? WindowProcessId = null)
 {
     public override string ToString() => DisplayLabel;
 }

@@ -90,7 +90,25 @@ public static partial class ProtocolParsers
         }
     }
 
+    public static JsonObject BuildAcpPermissionResponse(JsonArray? options, AgentApprovalResponse decision)
+    {
+        var kind = decision.Approved ? "allow_once" : "reject_once";
+        var optionId = decision.CancelTurn ? null : options?.OfType<JsonObject>()
+            .FirstOrDefault(option => option["kind"] is JsonValue value &&
+                value.TryGetValue<string>(out var optionKind) && optionKind == kind)?["optionId"] as JsonValue;
+        var outcome = optionId is not null && optionId.TryGetValue<string>(out var id) && !string.IsNullOrWhiteSpace(id)
+            ? new JsonObject { ["outcome"] = "selected", ["optionId"] = id }
+            : new JsonObject { ["outcome"] = "cancelled" };
+        return new JsonObject { ["outcome"] = outcome };
+    }
+
     public static (string? TextDelta, bool IsTurnCompleted, string? ErrorMessage, long Tokens) ParseClaudeStreamJsonLine(string line)
+    {
+        var streamedText = false;
+        return ParseClaudeStreamJsonLine(line, ref streamedText);
+    }
+
+    public static (string? TextDelta, bool IsTurnCompleted, string? ErrorMessage, long Tokens) ParseClaudeStreamJsonLine(string line, ref bool streamedText)
     {
         JsonObject? obj;
         try
@@ -105,17 +123,26 @@ public static partial class ProtocolParsers
         if (obj is null)
             return (null, false, null, 0);
 
-        var type = obj["type"]?.GetValue<string>();
+        var type = obj["type"] is JsonValue typeValue && typeValue.TryGetValue<string>(out var value) ? value : null;
         switch (type)
         {
             case "stream_event":
                 var evt = obj["event"] as JsonObject;
                 var delta = evt?["delta"] as JsonObject;
-                if (delta?["type"]?.GetValue<string>() == "text_delta")
-                    return (delta["text"]?.GetValue<string>(), false, null, 0);
+                if (delta?["type"]?.GetValue<string>() == "text_delta" &&
+                    delta["text"]?.GetValue<string>() is { Length: > 0 } chunk)
+                {
+                    streamedText = true;
+                    return (chunk, false, null, 0);
+                }
                 return (null, false, null, 0);
 
             case "assistant":
+                if (streamedText)
+                {
+                    streamedText = false;
+                    return (null, false, null, 0);
+                }
                 var contentArr = obj["message"]?["content"] as JsonArray;
                 if (contentArr is not null)
                 {
@@ -130,6 +157,7 @@ public static partial class ProtocolParsers
                 return (null, false, null, 0);
 
             case "result":
+                streamedText = false;
                 var isErr = obj["is_error"]?.GetValue<bool>() == true;
                 var resultText = obj["result"]?.GetValue<string>();
                 long tokens = 0;
@@ -141,6 +169,7 @@ public static partial class ProtocolParsers
                 return (null, true, isErr ? (resultText ?? "Claude Code error") : null, tokens);
 
             case "error":
+                streamedText = false;
                 return (null, true, obj["message"]?.GetValue<string>() ?? obj["error"]?.ToJsonString(), 0);
 
             default:

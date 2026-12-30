@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using OpenSpace.Providers.Anthropic;
 using OpenSpace.Providers.Common;
@@ -56,6 +57,57 @@ public sealed class ProvidersAndLocalizationTests
         Assert.True(rDone);
         Assert.Null(rErr);
         Assert.Equal(150, tokens);
+    }
+
+    [Fact]
+    public void ClaudeStream_OmitsTheSnapshotOfTextAlreadyStreamed()
+    {
+        var streamedText = false;
+        const string delta = """{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Hello"}}}""";
+        const string snapshot = """{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}""";
+
+        Assert.Equal("Hello", ProtocolParsers.ParseClaudeStreamJsonLine(delta, ref streamedText).TextDelta);
+        Assert.Null(ProtocolParsers.ParseClaudeStreamJsonLine(snapshot, ref streamedText).TextDelta);
+        Assert.Equal("Hello", ProtocolParsers.ParseClaudeStreamJsonLine(snapshot, ref streamedText).TextDelta);
+    }
+
+    [Theory]
+    [InlineData(true, false, "single", "selected")]
+    [InlineData(false, false, "deny", "selected")]
+    [InlineData(true, true, null, "cancelled")]
+    public void AcpPermission_UsesTheOneTimeOption(bool approved, bool cancel, string? optionId, string expectedOutcome)
+    {
+        var options = JsonNode.Parse("""
+            [{"optionId":"remember","kind":"allow_always","name":"Sempre"},
+             {"optionId":"deny","kind":"reject_once","name":"Rifiuta"},
+             {"optionId":"single","kind":"allow_once","name":"Una volta"}]
+            """)!.AsArray();
+
+        var response = ProtocolParsers.BuildAcpPermissionResponse(options, new AgentApprovalResponse("1", approved, CancelTurn: cancel));
+
+        Assert.Equal(expectedOutcome, response["outcome"]!["outcome"]!.GetValue<string>());
+        Assert.Equal(optionId, response["outcome"]!["optionId"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task JsonRpcClient_ContinuesAfterAnInvalidNotification()
+    {
+        var executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        var startInfo = new ProcessStartInfo { FileName = executable };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-Command" })
+            startInfo.ArgumentList.Add(argument);
+        startInfo.ArgumentList.Add("""
+            $request = [Console]::ReadLine() | ConvertFrom-Json
+            [Console]::WriteLine('{"jsonrpc":"2.0","method":false}')
+            [Console]::WriteLine((@{jsonrpc='2.0';id=$request.id;result=@{ok=$true}} | ConvertTo-Json -Compress))
+            """);
+
+        await using var transport = new JsonRpcStdioTransport(startInfo);
+        transport.StartReading();
+        var result = await transport.SendRequestAsync("test", null, TimeSpan.FromSeconds(10));
+
+        Assert.True(result["ok"]!.GetValue<bool>());
     }
 
     [Fact]

@@ -24,7 +24,8 @@ public sealed record WindowTargetInfo(
     int Height,
     bool IsElevated,
     bool IsBlocked,
-    string? BlockReason);
+    string? BlockReason,
+    uint? ProcessId = null);
 
 public sealed record CapturedImageResult(
     byte[] PngBytes,
@@ -70,10 +71,13 @@ public sealed record McpServerOptions
     public SafetyMode Mode { get; init; } = SafetyMode.Supervised;
     public string? ApprovalPipeName { get; init; }
     public string? StopEventName { get; init; }
+    public string? StepCounterName { get; init; }
     public int MaxSteps { get; init; } = 20;
     public bool ScreenCaptureEnabled { get; init; } = false;
     public int? AllowedMonitorIndex { get; init; }
+    public string? AllowedDisplayName { get; init; }
     public long? AllowedWindowHwnd { get; init; }
+    public uint? AllowedWindowProcessId { get; init; }
     public string Language { get; init; } = "it";
     public string ProviderName { get; init; } = "standalone";
     public string? LogFilePath { get; init; }
@@ -86,9 +90,10 @@ public interface IScreenCaptureService
     IReadOnlyList<CaptureTargetDisplay> ListDisplays();
     IReadOnlyList<WindowTargetInfo> ListWindows();
     WindowTargetInfo? GetWindowAtPoint(int x, int y);
+    WindowTargetInfo? GetWindowAtCursor();
     WindowTargetInfo? GetForegroundWindowInfo();
     WindowTargetInfo? GetWindowInfo(nint hwnd);
-    Task<CapturedImageResult> CaptureScreenAsync(int? monitorIndex, CancellationToken ct);
+    Task<CapturedImageResult> CaptureScreenAsync(int? monitorIndex, CancellationToken ct, string? displayName = null);
     Task<CapturedImageResult> CaptureWindowAsync(nint hwnd, CancellationToken ct);
 }
 

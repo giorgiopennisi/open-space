@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -21,10 +22,16 @@ public sealed partial class MainWindow : Window
     private readonly CaptureIndicatorWindow _indicator = new();
     private readonly ObservableCollection<ChatMessageItem> _messages = [];
     private readonly SemaphoreSlim _dialogLock = new(1, 1);
+    private readonly CancellationTokenSource _windowLifetime = new();
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _quotaTimer;
 
     private bool _isInitializing = true;
     private bool _isCaptureEnabled;
     private bool _isAgentBusy;
+    private bool _isClosing;
+    private int _sessionChanges;
+    private CancellationTokenSource? _turnCancellation;
+    private ContentDialog? _approvalDialog;
     private ChatMessageItem? _streamingAssistantMessage;
 
     public MainWindow()
@@ -34,11 +41,32 @@ public sealed partial class MainWindow : Window
         _settings = _settingsService.Load();
         _orchestrator = new OpenSpaceOrchestrator(_settings, HandleMcpApprovalRequestAsync);
         _orchestrator.ProviderEventReceived += OnProviderEvent;
-        _orchestrator.EmergencyStopped += OnEmergencyStopped;
+        _quotaTimer = DispatcherQueue.CreateTimer();
+        _quotaTimer.Interval = TimeSpan.FromMilliseconds(400);
+        _quotaTimer.Tick += async (_, _) =>
+        {
+            UpdateQuotaBadges();
+            if (_isAgentBusy && _sessionChanges == 0 && !_orchestrator.Safety.EmergencyStop.IsStopped &&
+                _orchestrator.Safety.EmergencyStop.CheckExternalStopSignal())
+                await TriggerEmergencyStopAsync("MCP emergency stop");
+        };
 
         _voice.PhraseRecognized += OnVoicePhraseRecognized;
         _voice.ErrorOccurred += (_, msg) => RunOnUi(() => AddMessage("Voice", msg, "#9D5D00"));
+        _voice.ListeningEnded += (_, _) => RunOnUi(() =>
+        {
+            VoiceButton.Content = AppLocalizer.Get("btn.voice", _settings.Language);
+            if (!_isAgentBusy)
+                StatusText.Text = AppLocalizer.Get("status.ready", _settings.Language);
+        });
         _indicator.StopRequested += async (_, _) => await TriggerEmergencyStopAsync("Indicator STOP button");
+        _indicator.AppWindow.Closing += (_, args) =>
+        {
+            if (_isClosing)
+                return;
+            args.Cancel = true;
+            DispatcherQueue.TryEnqueue(async () => await TriggerEmergencyStopAsync("Capture indicator closed"));
+        };
 
         ChatListView.ItemsSource = _messages;
         Closed += MainWindow_Closed;
@@ -61,6 +89,8 @@ public sealed partial class MainWindow : Window
         McpPathStatusText.Text = $"OpenSpace.Mcp: {_orchestrator.FindMcpExecutablePath() ?? "non trovato (compila OpenSpace.Mcp)"}";
 
         _isInitializing = false;
+        _quotaTimer.Start();
+        UpdateTurnControls();
 
         _ = RefreshProviderStatusAndModelsAsync(_settings.PreferredProvider);
         AddMessage("Open Space", _settings.Language == "en"
@@ -179,13 +209,30 @@ public sealed partial class MainWindow : Window
 
     private async void TopProviderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_isInitializing || TopProviderCombo.SelectedValue is not ProviderKind kind)
+        if (_isInitializing || _isClosing || TopProviderCombo.SelectedValue is not ProviderKind kind || kind == _orchestrator.ActiveKind)
             return;
 
-        _settings.PreferredProvider = kind;
-        _settingsService.Save(_settings);
-        await _orchestrator.SwitchProviderAsync(kind);
-        await RefreshProviderStatusAndModelsAsync(kind);
+        _sessionChanges++;
+        UpdateTurnControls();
+        try
+        {
+            await EndActiveSessionAsync("Provider changed");
+            await _orchestrator.SwitchProviderAsync(kind);
+            _settings.PreferredProvider = kind;
+            _settingsService.Save(_settings);
+            TopModelCombo.ItemsSource = null;
+            await RefreshProviderStatusAndModelsAsync(kind);
+        }
+        catch (Exception ex)
+        {
+            TopProviderCombo.SelectedValue = _orchestrator.ActiveKind;
+            AddMessage("Error", ex.Message, "#C42B1C");
+        }
+        finally
+        {
+            _sessionChanges--;
+            UpdateTurnControls();
+        }
     }
 
     private async Task RefreshProviderStatusAndModelsAsync(ProviderKind kind)
@@ -198,18 +245,15 @@ public sealed partial class MainWindow : Window
 
             RunOnUi(() =>
             {
-                var statusTarget = kind switch
-                {
-                    ProviderKind.GoogleAntigravity => GoogleStatusText,
-                    ProviderKind.CodexAppServer => CodexStatusText,
-                    _ => ClaudeStatusText
-                };
+                var statusTarget = GetProviderStatusText(kind);
                 statusTarget.Text = detect.StatusMessage + (detect.ExecutablePath is null ? "" : $" ({detect.ExecutablePath})");
 
                 if (_orchestrator.ActiveKind == kind)
                 {
+                    var selectedId = TopModelCombo.SelectedValue as string;
                     TopModelCombo.ItemsSource = models;
-                    TopModelCombo.SelectedItem = models.FirstOrDefault(m => m.IsDefault) ?? models.FirstOrDefault();
+                    TopModelCombo.SelectedItem = models.FirstOrDefault(m => m.Id == selectedId) ??
+                        models.FirstOrDefault(m => m.IsDefault) ?? models.FirstOrDefault();
                 }
             });
         }
@@ -217,6 +261,34 @@ public sealed partial class MainWindow : Window
         {
             RunOnUi(() => AddMessage("Error", ex.Message, "#C42B1C"));
         }
+    }
+
+    private TextBlock GetProviderStatusText(ProviderKind kind) => kind switch
+    {
+        ProviderKind.GoogleAntigravity => GoogleStatusText,
+        ProviderKind.CodexAppServer => CodexStatusText,
+        _ => ClaudeStatusText
+    };
+
+    private void UpdateTurnControls()
+    {
+        var idle = !_isClosing && _sessionChanges == 0;
+        SendButton.IsEnabled = idle && !_isAgentBusy;
+        TopProviderCombo.IsEnabled = idle;
+        TopModelCombo.IsEnabled = idle && !_isAgentBusy;
+        SteerButton.IsEnabled = idle && _isAgentBusy;
+    }
+
+    private void FinishTurn()
+    {
+        var cancellation = _turnCancellation;
+        _turnCancellation = null;
+        cancellation?.Cancel();
+        cancellation?.Dispose();
+        _isAgentBusy = false;
+        _streamingAssistantMessage = null;
+        UpdateTurnControls();
+        UpdateQuotaBadges();
     }
 
     private async void PromptBox_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -243,29 +315,39 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (_isAgentBusy || _isClosing || _sessionChanges != 0)
+            return;
+
         PromptBox.Text = string.Empty;
         AddMessage("Tu", prompt, "#0078D4");
         _streamingAssistantMessage = null;
         _isAgentBusy = true;
+        var cancellation = new CancellationTokenSource();
+        _turnCancellation = cancellation;
+        var ct = cancellation.Token;
+        UpdateTurnControls();
         StatusText.Text = AppLocalizer.Get("status.running", _settings.Language);
 
         try
         {
             var selectedModel = TopModelCombo.SelectedValue as string;
             var target = CaptureTargetCombo.SelectedItem as CaptureTargetChoice;
-            if (!_orchestrator.IsSessionStarted)
-            {
-                _orchestrator.Safety.StepLimiter.Reset();
-                UpdateQuotaBadges();
-                await _orchestrator.EnsureSessionAsync(_settings, selectedModel, _isCaptureEnabled, target);
-            }
-            await _orchestrator.ActiveProvider.SendPromptAsync(prompt, _orchestrator.Safety.EmergencyStop.Token);
+            await _orchestrator.EnsureSessionAsync(_settings, selectedModel, _isCaptureEnabled, target, ct);
+            ct.ThrowIfCancellationRequested();
+            await _orchestrator.ActiveProvider.SendPromptAsync(prompt, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
-            _isAgentBusy = false;
-            StatusText.Text = AppLocalizer.Get("status.ready", _settings.Language);
-            AddMessage("Error", ex.Message, "#C42B1C");
+            if (ReferenceEquals(_turnCancellation, cancellation))
+            {
+                AddMessage("Error", ex.Message, "#C42B1C");
+                await EndActiveSessionAsync("Provider request failed");
+                if (!_isClosing)
+                    StatusText.Text = AppLocalizer.Get("status.ready", _settings.Language);
+            }
         }
     }
 
@@ -286,10 +368,17 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (_turnCancellation is not { IsCancellationRequested: false } turn || _sessionChanges != 0)
+            return;
+
+        var ct = turn.Token;
         AddMessage("Correzione live", correction, "#9D5D00");
         try
         {
-            await _orchestrator.ActiveProvider.SteerAsync(correction, _orchestrator.Safety.EmergencyStop.Token);
+            await _orchestrator.ActiveProvider.SteerAsync(correction, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
         catch (Exception ex)
         {
@@ -299,17 +388,25 @@ public sealed partial class MainWindow : Window
 
     private async void VoiceButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_voice.IsListening)
+        VoiceButton.IsEnabled = false;
+        try
         {
-            await _voice.StopListeningAsync();
-            VoiceButton.Content = AppLocalizer.Get("btn.voice", _settings.Language);
-            StatusText.Text = AppLocalizer.Get("status.ready", _settings.Language);
-            return;
+            var started = false;
+            if (_voice.IsListening)
+                await _voice.StopListeningAsync();
+            else
+                started = await _voice.StartListeningAsync(_settings.Language, _windowLifetime.Token);
+            if (_isClosing)
+                return;
+            VoiceButton.Content = started ? AppLocalizer.Get("btn.voice_stop", _settings.Language) : AppLocalizer.Get("btn.voice", _settings.Language);
+            if (!_isAgentBusy)
+                StatusText.Text = AppLocalizer.Get(started ? "status.voice_listening" : "status.ready", _settings.Language);
         }
-
-        var started = await _voice.StartListeningAsync(_settings.Language);
-        VoiceButton.Content = started ? AppLocalizer.Get("btn.voice_stop", _settings.Language) : AppLocalizer.Get("btn.voice", _settings.Language);
-        StatusText.Text = started ? AppLocalizer.Get("status.voice_listening", _settings.Language) : AppLocalizer.Get("status.ready", _settings.Language);
+        finally
+        {
+            if (!_isClosing)
+                VoiceButton.IsEnabled = true;
+        }
     }
 
     private void OnVoicePhraseRecognized(object? sender, string phrase)
@@ -339,29 +436,63 @@ public sealed partial class MainWindow : Window
 
     private async Task TriggerEmergencyStopAsync(string reason)
     {
-        await _orchestrator.EmergencyStopAllAsync(reason);
-        RunOnUi(() =>
-        {
-            _isAgentBusy = false;
-            StatusText.Text = $"{AppLocalizer.Get("status.stopped", _settings.Language)}: {reason}";
-            AddMessage("STOP", reason, "#C42B1C");
-            UpdateQuotaBadges();
-        });
+        var ending = EndActiveSessionAsync(reason, force: true);
+        SetCaptureState(false);
+        StatusText.Text = $"{AppLocalizer.Get("status.stopped", _settings.Language)}: {reason}";
+        AddMessage("STOP", reason, "#C42B1C");
+        _orchestrator.ActionLog.Record(new ActionLogEntry(
+            DateTimeOffset.UtcNow, "emergency_stop", "global", "stop", "Critical", "stopped", _orchestrator.ActiveKind.ToString(), reason));
+        await ending;
     }
 
-    private void OnEmergencyStopped(object? sender, string reason)
+    private async Task EndActiveSessionAsync(string reason, bool force = false)
     {
-        RunOnUi(() =>
+        if (!force && !_isAgentBusy && !_orchestrator.IsSessionStarted)
+            return;
+
+        _sessionChanges++;
+        _orchestrator.Safety.EmergencyStop.Trigger(reason);
+        _turnCancellation?.Cancel();
+        _approvalDialog?.Hide();
+        UpdateTurnControls();
+        try
         {
-            _isAgentBusy = false;
-            StatusText.Text = $"{AppLocalizer.Get("status.stopped", _settings.Language)}: {reason}";
-        });
+            await _orchestrator.EndSessionAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosing)
+                AddMessage("Error", ex.Message, "#C42B1C");
+        }
+        finally
+        {
+            _sessionChanges--;
+            FinishTurn();
+        }
     }
 
     private void OnProviderEvent(object? sender, ProviderEvent evt)
     {
+        if (sender is not IAgentProvider provider)
+            return;
+
         RunOnUi(async () =>
         {
+            if (evt is StatusEvent status)
+                GetProviderStatusText(provider.Kind).Text = status.Message;
+
+            if (evt is ApprovalRequestedEvent approval)
+            {
+                await HandleNativeAgentApprovalAsync(provider, approval.Request);
+                return;
+            }
+
+            if (provider.Kind != _orchestrator.ActiveKind)
+                return;
+            if (evt is TextDeltaEvent or ToolCallEvent or TurnCompletedEvent &&
+                (!_isAgentBusy || _turnCancellation?.IsCancellationRequested != false))
+                return;
+
             switch (evt)
             {
                 case TextDeltaEvent td:
@@ -388,7 +519,8 @@ public sealed partial class MainWindow : Window
                     break;
 
                 case StatusEvent st:
-                    StatusText.Text = st.Message;
+                    if (!_isAgentBusy && _sessionChanges == 0)
+                        StatusText.Text = st.Message;
                     AddMessage("Stato", st.Message, "#0078D4");
                     break;
 
@@ -400,20 +532,15 @@ public sealed partial class MainWindow : Window
                     UpdateQuotaBadges();
                     break;
 
-                case TurnCompletedEvent tc:
-                    _isAgentBusy = false;
-                    _streamingAssistantMessage = null;
+                case TurnCompletedEvent:
+                    FinishTurn();
                     StatusText.Text = AppLocalizer.Get("status.ready", _settings.Language);
-                    UpdateQuotaBadges();
                     break;
 
                 case ProviderErrorEvent err:
-                    AddMessage("Avviso", err.Message, "#9D5D00");
+                    AddMessage("Avviso", LogRedactor.Redact(err.Message), "#9D5D00");
                     break;
 
-                case ApprovalRequestedEvent ar:
-                    await HandleNativeAgentApprovalAsync(ar.Request);
-                    break;
             }
         });
     }
@@ -421,11 +548,21 @@ public sealed partial class MainWindow : Window
     private async Task<ApprovalResponseMessage> HandleMcpApprovalRequestAsync(ApprovalRequestMessage req, CancellationToken ct)
     {
         var tcs = new TaskCompletionSource<ApprovalResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-        RunOnUi(async () =>
+        if (!RunOnUi(async () =>
         {
-            await _dialogLock.WaitAsync(ct);
+            if (_turnCancellation is not { IsCancellationRequested: false } turn || _sessionChanges != 0)
+            {
+                tcs.TrySetResult(new ApprovalResponseMessage(req.RequestId, Approved: false, Note: "no_active_turn"));
+                return;
+            }
+
+            var entered = false;
             try
             {
+                using var approvalLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, turn.Token);
+                approvalLifetime.CancelAfter(TimeSpan.FromMinutes(2));
+                await _dialogLock.WaitAsync(approvalLifetime.Token);
+                entered = true;
                 var l = _settings.Language;
                 var reason = l == "en" ? req.ReasonEn : req.ReasonIt;
                 var body = new StackPanel { Spacing = 8 };
@@ -455,32 +592,49 @@ public sealed partial class MainWindow : Window
                     DefaultButton = ContentDialogButton.Secondary
                 };
 
-                var result = await dlg.ShowAsync();
+                var result = await ShowApprovalDialogAsync(dlg, approvalLifetime.Token);
                 tcs.TrySetResult(result switch
                 {
                     ContentDialogResult.Primary => new ApprovalResponseMessage(req.RequestId, Approved: true),
                     ContentDialogResult.None => new ApprovalResponseMessage(req.RequestId, Approved: false, EmergencyStop: true),
                     _ => new ApprovalResponseMessage(req.RequestId, Approved: false, Note: "user_denied")
                 });
+                if (result == ContentDialogResult.None)
+                    DispatcherQueue.TryEnqueue(async () => await TriggerEmergencyStopAsync("Approval dialog STOP"));
             }
-            catch (Exception ex)
+            catch
             {
-                tcs.TrySetResult(new ApprovalResponseMessage(req.RequestId, Approved: false, Note: ex.Message));
+                tcs.TrySetResult(new ApprovalResponseMessage(req.RequestId, Approved: false, Note: "dialog_unavailable"));
             }
             finally
             {
-                _dialogLock.Release();
+                if (entered)
+                    _dialogLock.Release();
             }
-        });
+        }))
+            return new ApprovalResponseMessage(req.RequestId, Approved: false, Note: "window_unavailable");
 
-        return await tcs.Task.ConfigureAwait(false);
+        return await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
     }
 
-    private async Task HandleNativeAgentApprovalAsync(AgentApprovalRequest req)
+    private async Task HandleNativeAgentApprovalAsync(IAgentProvider provider, AgentApprovalRequest req)
     {
-        await _dialogLock.WaitAsync();
+        if (provider.Kind != _orchestrator.ActiveKind ||
+            _turnCancellation is not { IsCancellationRequested: false } turn || _sessionChanges != 0)
+        {
+            await provider.ResolveApprovalAsync(new AgentApprovalResponse(req.RequestId, Approved: false, CancelTurn: true));
+            return;
+        }
+
+        var entered = false;
+        var stopRequested = false;
+        var response = new AgentApprovalResponse(req.RequestId, Approved: false, CancelTurn: true);
         try
         {
+            using var approvalLifetime = CancellationTokenSource.CreateLinkedTokenSource(turn.Token);
+            approvalLifetime.CancelAfter(TimeSpan.FromMinutes(2));
+            await _dialogLock.WaitAsync(approvalLifetime.Token);
+            entered = true;
             var l = _settings.Language;
             var dlg = new ContentDialog
             {
@@ -492,18 +646,56 @@ public sealed partial class MainWindow : Window
                 CloseButtonText = "STOP",
                 DefaultButton = ContentDialogButton.Secondary
             };
-            var res = await dlg.ShowAsync();
-            var response = res switch
+            var res = await ShowApprovalDialogAsync(dlg, approvalLifetime.Token);
+            stopRequested = res == ContentDialogResult.None;
+            response = res switch
             {
-                ContentDialogResult.Primary => new AgentApprovalResponse(req.RequestId, Approved: true, SelectedOption: req.Options.FirstOrDefault()),
+                ContentDialogResult.Primary => new AgentApprovalResponse(req.RequestId, Approved: true),
                 ContentDialogResult.None => new AgentApprovalResponse(req.RequestId, Approved: false, CancelTurn: true),
                 _ => new AgentApprovalResponse(req.RequestId, Approved: false)
             };
-            await _orchestrator.GetProvider(req.Provider).ResolveApprovalAsync(response);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosing)
+                AddMessage("Error", ex.Message, "#C42B1C");
         }
         finally
         {
-            _dialogLock.Release();
+            if (entered)
+                _dialogLock.Release();
+        }
+        await provider.ResolveApprovalAsync(response);
+        if (stopRequested)
+            await TriggerEmergencyStopAsync("Approval dialog STOP");
+    }
+
+    private async Task<ContentDialogResult> ShowApprovalDialogAsync(ContentDialog dialog, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var mainWindow = WindowNative.GetWindowHandle(this);
+        var previousWindow = GetForegroundWindow();
+        _approvalDialog = dialog;
+        using var cancelDialog = ct.Register(() => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_approvalDialog, dialog))
+                dialog.Hide();
+        }));
+        try
+        {
+            var result = await dialog.ShowAsync();
+            ct.ThrowIfCancellationRequested();
+            if (result == ContentDialogResult.Primary && previousWindow != 0 &&
+                previousWindow != mainWindow && GetForegroundWindow() == mainWindow)
+                SetForegroundWindow(previousWindow);
+            return result;
+        }
+        finally
+        {
+            _approvalDialog = null;
         }
     }
 
@@ -533,8 +725,6 @@ public sealed partial class MainWindow : Window
             GoogleStatusText.Text = _settings.Language == "en"
                 ? "Code sent to agy. Waiting for sign-in confirmation..."
                 : "Codice inviato ad agy. In attesa di conferma accesso...";
-            await Task.Delay(1500);
-            await RefreshProviderStatusAndModelsAsync(ProviderKind.GoogleAntigravity);
         }
         catch (Exception ex)
         {
@@ -545,11 +735,13 @@ public sealed partial class MainWindow : Window
     private async void GoogleModelsButton_Click(object sender, RoutedEventArgs e) =>
         await RefreshProviderStatusAndModelsAsync(ProviderKind.GoogleAntigravity);
 
-    private void DisableAgyTelemetrySwitch_Toggled(object sender, RoutedEventArgs e)
+    private async void DisableAgyTelemetrySwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (_isInitializing) return;
         _settings.DisableAgyTelemetry = DisableAgyTelemetrySwitch.IsOn;
         _settingsService.Save(_settings);
+        if (_orchestrator.ActiveKind == ProviderKind.GoogleAntigravity)
+            await EndActiveSessionAsync("Telemetry preference changed");
     }
 
     private async void CodexDetectButton_Click(object sender, RoutedEventArgs e) =>
@@ -575,6 +767,9 @@ public sealed partial class MainWindow : Window
         if (_isInitializing) return;
         _settings.AnthropicComplianceAcknowledged = ClaudeComplianceCheckBox.IsChecked == true;
         _settingsService.Save(_settings);
+        _orchestrator.SetClaudeCompliance(_settings.AnthropicComplianceAcknowledged);
+        if (_orchestrator.ActiveKind == ProviderKind.ClaudeCode && !_settings.AnthropicComplianceAcknowledged)
+            await EndActiveSessionAsync("Claude Code compliance acknowledgement removed");
         await RefreshProviderStatusAndModelsAsync(ProviderKind.ClaudeCode);
     }
 
@@ -585,49 +780,81 @@ public sealed partial class MainWindow : Window
 
     private void RefreshCaptureTargets()
     {
+        if (_isCaptureEnabled)
+            return;
+        var selected = CaptureTargetCombo.SelectedItem as CaptureTargetChoice;
         var targets = DisplayTargetEnumerator.ListTargets(_orchestrator.Safety.BlockedApps);
         CaptureTargetCombo.ItemsSource = targets;
-        if (targets.Count > 0)
-            CaptureTargetCombo.SelectedIndex = 0;
+        CaptureTargetCombo.SelectedItem = targets.FirstOrDefault(t => selected is not null &&
+            t.MonitorDeviceName == selected.MonitorDeviceName && t.WindowHwnd == selected.WindowHwnd &&
+            t.WindowProcessId == selected.WindowProcessId) ?? targets.FirstOrDefault();
     }
 
     private async void ToggleCaptureButton_Click(object sender, RoutedEventArgs e)
     {
-        _isCaptureEnabled = !_isCaptureEnabled;
-        CaptureActiveBar.IsOpen = _isCaptureEnabled;
-        ToggleCaptureButton.Content = _isCaptureEnabled
-            ? AppLocalizer.Get("btn.stop_capture", _settings.Language)
-            : AppLocalizer.Get("btn.start_capture", _settings.Language);
-        ScreenStatusText.Text = _isCaptureEnabled
-            ? AppLocalizer.Get("lbl.capture_active", _settings.Language)
-            : AppLocalizer.Get("lbl.capture_off", _settings.Language);
+        if (_isClosing || _sessionChanges != 0)
+            return;
+        var enable = !_isCaptureEnabled;
+        if (enable && (CaptureTargetCombo.SelectedItem is not CaptureTargetChoice { IsBlocked: false } ||
+            _orchestrator.FindMcpExecutablePath() is null))
+        {
+            var message = _settings.Language == "en"
+                ? "Screen sharing requires a selected target and OpenSpace.Mcp."
+                : "Per condividere lo schermo seleziona un bersaglio e verifica che OpenSpace.Mcp sia disponibile.";
+            ScreenStatusText.Text = message;
+            return;
+        }
 
-        if (_isCaptureEnabled)
+        try
+        {
+            var ending = EndActiveSessionAsync("Screen sharing permission changed");
+            SetCaptureState(enable);
+            await ending;
+            if (!_isClosing)
+                StatusText.Text = AppLocalizer.Get("status.ready", _settings.Language);
+        }
+        catch (Exception ex)
+        {
+            SetCaptureState(false);
+            AddMessage("Error", ex.Message, "#C42B1C");
+        }
+    }
+
+    private void SetCaptureState(bool enabled)
+    {
+        if (enabled)
         {
             _indicator.UpdateLabel(AppLocalizer.Get("lbl.indicator_banner", _settings.Language), "STOP");
-            _indicator.AppWindow.Show();
-            _indicator.Activate();
+            _indicator.AppWindow.Show(false);
         }
-        else
+        else if (_isCaptureEnabled)
         {
             _indicator.AppWindow.Hide();
         }
 
-        var selectedModel = TopModelCombo.SelectedValue as string;
-        var target = CaptureTargetCombo.SelectedItem as CaptureTargetChoice;
-        await _orchestrator.RestartSessionIfActiveAsync(_settings, selectedModel, _isCaptureEnabled, target);
+        _isCaptureEnabled = enabled;
+        CaptureTargetCombo.IsEnabled = !enabled;
+        RefreshTargetsButton.IsEnabled = !enabled;
+        CaptureActiveBar.IsOpen = enabled;
+        ToggleCaptureButton.Content = enabled
+            ? AppLocalizer.Get("btn.stop_capture", _settings.Language)
+            : AppLocalizer.Get("btn.start_capture", _settings.Language);
+        ScreenStatusText.Text = enabled
+            ? AppLocalizer.Get("lbl.capture_active", _settings.Language)
+            : AppLocalizer.Get("lbl.capture_off", _settings.Language);
     }
 
-    private void SafetyModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void SafetyModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isInitializing || SafetyModeCombo.SelectedValue is not SafetyMode mode)
             return;
         _settings.SafetyMode = mode;
         _orchestrator.Safety.Mode = mode;
         _settingsService.Save(_settings);
+        await EndActiveSessionAsync("Safety mode changed");
     }
 
-    private void MaxStepsBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    private async void MaxStepsBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
         if (_isInitializing || double.IsNaN(args.NewValue))
             return;
@@ -635,10 +862,11 @@ public sealed partial class MainWindow : Window
         _settings.MaxSteps = value;
         _orchestrator.Safety.StepLimiter.MaxSteps = value;
         _settingsService.Save(_settings);
+        await EndActiveSessionAsync("Step limit changed");
         UpdateQuotaBadges();
     }
 
-    private void AddBlockedAppButton_Click(object sender, RoutedEventArgs e)
+    private async void AddBlockedAppButton_Click(object sender, RoutedEventArgs e)
     {
         var raw = ExtraBlockedAppBox.Text.Trim();
         if (string.IsNullOrEmpty(raw))
@@ -649,6 +877,9 @@ public sealed partial class MainWindow : Window
             _settings.ExtraBlockedApps.Add(norm);
             _orchestrator.Safety.BlockedApps.AddBlockedProcess(norm);
             _settingsService.Save(_settings);
+            var ending = EndActiveSessionAsync("Blocked apps changed");
+            SetCaptureState(false);
+            await ending;
         }
         ExtraBlockedAppBox.Text = string.Empty;
         RefreshBlockedAppsView();
@@ -674,11 +905,18 @@ public sealed partial class MainWindow : Window
 
     private void ExportLogButton_Click(object sender, RoutedEventArgs e)
     {
-        var reportPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            $"open-space-log-{DateTime.Now:yyyyMMdd-HHmmss}.md");
-        File.WriteAllText(reportPath, _orchestrator.ActionLog.ExportReadableReport(_settings.Language));
-        AddMessage("Registro", $"Esportato in {reportPath}", "#0F7B0F");
+        try
+        {
+            var reportPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                $"open-space-log-{DateTime.Now:yyyyMMdd-HHmmss}.md");
+            File.WriteAllText(reportPath, _orchestrator.ActionLog.ExportReadableReport(_settings.Language));
+            AddMessage("Registro", $"Esportato in {reportPath}", "#0F7B0F");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AddMessage("Registro", ex.Message, "#C42B1C");
+        }
     }
 
     private void ClearLogButton_Click(object sender, RoutedEventArgs e)
@@ -704,19 +942,42 @@ public sealed partial class MainWindow : Window
             ChatListView.ScrollIntoView(_messages[^1]);
     }
 
-    private void RunOnUi(Action action)
+    private bool RunOnUi(Action action)
     {
+        if (_isClosing)
+            return false;
         if (DispatcherQueue.HasThreadAccess)
+        {
             action();
-        else
-            DispatcherQueue.TryEnqueue(() => action());
+            return true;
+        }
+        return DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isClosing)
+                action();
+        });
     }
 
     private async void MainWindow_Closed(object sender, WindowEventArgs args)
     {
+        _isClosing = true;
+        _windowLifetime.Cancel();
+        _quotaTimer.Stop();
+        _orchestrator.Safety.EmergencyStop.Trigger("Open Space closed");
+        _turnCancellation?.Cancel();
+        _approvalDialog?.Hide();
         _hotkey.Dispose();
         try { _indicator.Close(); } catch { }
+        await EndActiveSessionAsync("Open Space closed", force: true);
         await _voice.DisposeAsync();
         await _orchestrator.DisposeAsync();
+        _windowLifetime.Dispose();
     }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hwnd);
 }

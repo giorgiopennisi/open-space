@@ -81,10 +81,14 @@ public sealed class PromptInjectionAndRedactionTests
             var mcpLog = new JsonlActionLog(tempFile);
             mcpLog.Record(new ActionLogEntry(
                 DateTimeOffset.UtcNow, "click", "Notepad", "approved", "Medium", "ok", "Google"));
+            File.AppendAllText(tempFile, "{incomplete" + Environment.NewLine);
+            appLog.Record(new ActionLogEntry(
+                DateTimeOffset.UtcNow, "type_text", "Notepad", "approved", "Medium", "ok", "Google"));
 
             var combined = appLog.GetRecent();
-            Assert.Equal(2, combined.Count);
+            Assert.Equal(3, combined.Count);
             Assert.Contains(combined, e => e.Action == "click");
+            Assert.Contains(combined, e => e.Action == "type_text");
         }
         finally
         {

@@ -16,13 +16,19 @@ public sealed class ClaudeCodeProvider : IAgentProvider
 {
     private Process? _process;
     private CancellationTokenSource? _readCts;
+    private Task? _stdoutLoop;
+    private Task? _stderrLoop;
     private string? _executablePath;
     private string? _tempMcpConfigPath;
-    private bool _complianceAcknowledged;
     private string? _activeModel;
+    private readonly object _turnLock = new();
+    private bool _turnRunning;
+    private string? _queuedCorrection;
 
     public ProviderKind Kind => ProviderKind.ClaudeCode;
     public string DisplayName => "Claude (Claude Code CLI)";
+    public bool IsSessionActive => _process is { HasExited: false };
+    public bool ComplianceAcknowledged { get; set; }
     public event EventHandler<ProviderEvent>? EventReceived;
 
     public async Task<ProviderDetectionResult> DetectAsync(CancellationToken ct = default)
@@ -40,8 +46,8 @@ public sealed class ClaudeCodeProvider : IAgentProvider
 
         return new ProviderDetectionResult(
             Kind, true, _executablePath, verOut.Trim(),
-            _complianceAcknowledged ? ProviderStatus.Ready : ProviderStatus.ComplianceBlocked,
-            _complianceAcknowledged
+            ComplianceAcknowledged ? ProviderStatus.Ready : ProviderStatus.ComplianceBlocked,
+            ComplianceAcknowledged
                 ? "Claude Code trovato. Accedi direttamente nel programma ufficiale `claude`."
                 : "Disabilitato finché non confermi il gate di conformità Anthropic nelle impostazioni.");
     }
@@ -73,8 +79,8 @@ public sealed class ClaudeCodeProvider : IAgentProvider
     {
         await StopSessionAsync(ct).ConfigureAwait(false);
 
-        _complianceAcknowledged = options.AnthropicComplianceAcknowledged;
-        if (!_complianceAcknowledged)
+        ComplianceAcknowledged = options.AnthropicComplianceAcknowledged;
+        if (!ComplianceAcknowledged)
         {
             Emit(new StatusEvent(
                 ProviderStatus.ComplianceBlocked,
@@ -112,7 +118,7 @@ public sealed class ClaudeCodeProvider : IAgentProvider
         psi.ArgumentList.Add("--verbose");
         psi.ArgumentList.Add("--include-partial-messages");
         psi.ArgumentList.Add("--permission-mode");
-        psi.ArgumentList.Add("manual");
+        psi.ArgumentList.Add("default");
 
         if (!string.IsNullOrWhiteSpace(_activeModel))
         {
@@ -144,34 +150,50 @@ public sealed class ClaudeCodeProvider : IAgentProvider
             psi.ArgumentList.Add(_tempMcpConfigPath);
         }
 
-        _process = Process.Start(psi)
+        var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Impossibile avviare Claude Code CLI.");
+        _process = process;
         _readCts = new CancellationTokenSource();
-
-        _ = Task.Run(() => ReadLoopAsync(_process, _readCts.Token), _readCts.Token);
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                while (!_readCts.Token.IsCancellationRequested)
-                {
-                    var err = await _process.StandardError.ReadLineAsync(_readCts.Token).ConfigureAwait(false);
-                    if (err is null) break;
-                    if (!string.IsNullOrWhiteSpace(err))
-                        Emit(new ProviderErrorEvent($"[claude] {err}"));
-                }
-            }
-            catch { }
-        });
-
+        var readToken = _readCts.Token;
+        _stdoutLoop = ReadLoopAsync(process, readToken);
+        _stderrLoop = ReadErrorsAsync(process, readToken);
         Emit(new StatusEvent(ProviderStatus.Ready, "Sessione Claude Code ufficiale avviata (modalità permessi manuale)."));
+    }
+
+    private async Task ReadErrorsAsync(Process process, CancellationToken ct)
+    {
+        try
+        {
+            while (await process.StandardError.ReadLineAsync(ct).ConfigureAwait(false) is { } err)
+            {
+                if (!string.IsNullOrWhiteSpace(err))
+                    Emit(new ProviderErrorEvent($"[claude] {err}"));
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     public async Task SendPromptAsync(string prompt, CancellationToken ct = default)
     {
-        if (_process is null || _process.HasExited)
+        var process = _process;
+        if (process is null || process.HasExited)
             throw new InvalidOperationException("Sessione Claude Code non avviata.");
+        lock (_turnLock)
+            _turnRunning = true;
+        try
+        {
+            await WritePromptAsync(process, prompt, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_turnLock)
+                _turnRunning = false;
+            throw;
+        }
+    }
 
+    private static async Task WritePromptAsync(Process process, string prompt, CancellationToken ct)
+    {
         var payload = new JsonObject
         {
             ["type"] = "user",
@@ -181,12 +203,21 @@ public sealed class ClaudeCodeProvider : IAgentProvider
                 ["content"] = prompt
             }
         };
-        await _process.StandardInput.WriteLineAsync(payload.ToJsonString().AsMemory(), ct).ConfigureAwait(false);
-        await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+        await process.StandardInput.WriteLineAsync(payload.ToJsonString().AsMemory(), ct).ConfigureAwait(false);
+        await process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    public Task SteerAsync(string correction, CancellationToken ct = default) =>
-        SendPromptAsync($"[Live correction from user]: {correction}", ct);
+    public Task SteerAsync(string correction, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_turnLock)
+        {
+            if (!_turnRunning)
+                throw new InvalidOperationException("Non c'è un turno Claude Code attivo da correggere.");
+            _queuedCorrection = _queuedCorrection is null ? correction : $"{_queuedCorrection}\n{correction}";
+        }
+        return Task.CompletedTask;
+    }
 
     public Task InterruptAsync(CancellationToken ct = default) => StopSessionAsync(ct);
 
@@ -195,23 +226,34 @@ public sealed class ClaudeCodeProvider : IAgentProvider
 
     public async Task StopSessionAsync(CancellationToken ct = default)
     {
-        if (_readCts is not null)
-        {
-            await _readCts.CancelAsync().ConfigureAwait(false);
-            _readCts.Dispose();
-            _readCts = null;
-        }
+        var readCts = _readCts;
+        var process = _process;
+        _readCts = null;
+        _process = null;
+        if (readCts is not null)
+            await readCts.CancelAsync().ConfigureAwait(false);
 
-        if (_process is not null)
+        if (process is not null)
         {
             try
             {
-                if (!_process.HasExited)
-                    _process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                }
+                await Task.WhenAll(_stdoutLoop ?? Task.CompletedTask, _stderrLoop ?? Task.CompletedTask).ConfigureAwait(false);
             }
             catch { }
-            _process.Dispose();
-            _process = null;
+            process.Dispose();
+        }
+        readCts?.Dispose();
+        _stdoutLoop = null;
+        _stderrLoop = null;
+        lock (_turnLock)
+        {
+            _turnRunning = false;
+            _queuedCorrection = null;
         }
 
         if (_tempMcpConfigPath is not null && File.Exists(_tempMcpConfigPath))
@@ -223,6 +265,7 @@ public sealed class ClaudeCodeProvider : IAgentProvider
 
     private async Task ReadLoopAsync(Process proc, CancellationToken ct)
     {
+        var streamedText = false;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -233,23 +276,48 @@ public sealed class ClaudeCodeProvider : IAgentProvider
                 if (string.IsNullOrWhiteSpace(line))
                     continue;
 
-                var (delta, done, err, tokens) = ProtocolParsers.ParseClaudeStreamJsonLine(line);
+                var (delta, done, err, tokens) = ProtocolParsers.ParseClaudeStreamJsonLine(line, ref streamedText);
                 if (!string.IsNullOrEmpty(delta))
                     Emit(new TextDeltaEvent(delta));
                 if (tokens > 0)
                     Emit(new UsageEvent(tokens));
                 if (!string.IsNullOrEmpty(err))
                     Emit(new ProviderErrorEvent(err));
-                if (done)
+                if (!done)
+                    continue;
+
+                string? correction;
+                lock (_turnLock)
+                {
+                    correction = err is null ? _queuedCorrection : null;
+                    _queuedCorrection = null;
+                    _turnRunning = correction is not null;
+                }
+                if (correction is not null)
+                    await WritePromptAsync(proc, $"[Live correction from user]: {correction}", ct).ConfigureAwait(false);
+                else
                     Emit(new TurnCompletedEvent(err is null ? "completed" : "error"));
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
         catch (Exception ex)
         {
             Emit(new ProviderErrorEvent($"[claude] {ex.Message}"));
+        }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                lock (_turnLock)
+                {
+                    _turnRunning = false;
+                    _queuedCorrection = null;
+                }
+                Emit(new ProviderErrorEvent("La connessione a Claude Code è terminata."));
+                Emit(new TurnCompletedEvent("disconnected"));
+            }
         }
     }
 

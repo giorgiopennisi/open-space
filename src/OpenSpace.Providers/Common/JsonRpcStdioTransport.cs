@@ -17,17 +17,22 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
+    private readonly CancellationToken _lifetime;
     private long _nextId;
+    private int _disconnecting;
+    private int _disposing;
     private Task? _stdoutLoop;
     private Task? _stderrLoop;
 
-    public bool HasExited => _process.HasExited;
+    public bool HasExited => Volatile.Read(ref _disconnecting) != 0 || Volatile.Read(ref _disposing) != 0 || _process.HasExited;
     public Func<string, JsonObject?, CancellationToken, Task>? NotificationHandler { get; set; }
     public Func<JsonNode, string, JsonObject?, CancellationToken, Task<JsonNode>>? ServerRequestHandler { get; set; }
     public Action<string>? StderrLineHandler { get; set; }
+    public Action? Disconnected { get; set; }
 
     public JsonRpcStdioTransport(ProcessStartInfo startInfo)
     {
+        _lifetime = _cts.Token;
         startInfo.UseShellExecute = false;
         startInfo.RedirectStandardInput = true;
         startInfo.RedirectStandardOutput = true;
@@ -45,16 +50,17 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
 
     public void StartReading()
     {
-        _stdoutLoop ??= Task.Run(() => ReadStdoutAsync(_cts.Token));
-        _stderrLoop ??= Task.Run(() => ReadStderrAsync(_cts.Token));
+        _stdoutLoop ??= Task.Run(() => ReadStdoutAsync(_lifetime));
+        _stderrLoop ??= Task.Run(() => ReadStderrAsync(_lifetime));
     }
 
     public async Task<JsonObject> SendRequestAsync(string method, JsonObject? @params, TimeSpan? timeout = null, CancellationToken ct = default)
     {
-        var id = Interlocked.Increment(ref _nextId);
-        var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[id] = tcs;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime);
+        if (timeout.HasValue)
+            linked.CancelAfter(timeout.Value);
 
+        var id = Interlocked.Increment(ref _nextId);
         var msg = new JsonObject
         {
             ["jsonrpc"] = "2.0",
@@ -62,17 +68,18 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
             ["method"] = method
         };
         if (@params is not null)
-            msg["params"] = @params;
+            msg["params"] = @params.DeepClone();
 
+        var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = tcs;
         try
         {
-            await WriteRawLineAsync(msg.ToJsonString(), ct).ConfigureAwait(false);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
-            if (timeout.HasValue)
-                linked.CancelAfter(timeout.Value);
-
-            using var reg = linked.Token.Register(() => tcs.TrySetCanceled(linked.Token));
-            return await tcs.Task.ConfigureAwait(false);
+            await WriteRawLineAsync(msg.ToJsonString(), linked.Token).ConfigureAwait(false);
+            return await tcs.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The provider did not respond to '{method}' in time.");
         }
         finally
         {
@@ -88,9 +95,11 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
             ["method"] = method
         };
         if (@params is not null)
-            msg["params"] = @params;
+            msg["params"] = @params.DeepClone();
 
-        await WriteRawLineAsync(msg.ToJsonString(), ct).ConfigureAwait(false);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime);
+        linked.CancelAfter(TimeSpan.FromSeconds(5));
+        await WriteRawLineAsync(msg.ToJsonString(), linked.Token).ConfigureAwait(false);
     }
 
     public async Task SendResponseAsync(JsonNode id, JsonNode result, CancellationToken ct = default)
@@ -124,8 +133,9 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (HasExited)
+                throw new IOException("The provider connection is closed.");
             await _stdin.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
-            await _stdin.FlushAsync(ct).ConfigureAwait(false);
         }
         finally
         {
@@ -148,24 +158,23 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
                 JsonObject? obj;
                 try
                 {
-                    obj = JsonNode.Parse(line) as JsonObject;
+                    obj = JsonNode.Parse(line.TrimStart('\uFEFF')) as JsonObject;
                 }
-                catch
+                catch (JsonException)
                 {
-                    StderrLineHandler?.Invoke($"[non-json stdout] {line}");
                     continue;
                 }
 
                 if (obj is null)
                     continue;
 
-                var hasMethod = obj.TryGetPropertyValue("method", out var methodNode) && methodNode is not null;
+                string? method = null;
+                var hasMethod = obj["method"] is JsonValue methodNode && methodNode.TryGetValue<string>(out method);
                 var hasId = obj.TryGetPropertyValue("id", out var idNode) && idNode is not null;
 
                 if (hasMethod && hasId)
                 {
                     // Server-to-client request (e.g. approval prompt)
-                    var method = methodNode!.GetValue<string>();
                     var @params = obj["params"] as JsonObject;
                     var capturedId = idNode!.DeepClone();
                     _ = Task.Run(async () =>
@@ -177,26 +186,25 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
                                 await SendErrorResponseAsync(capturedId, -32601, "No client request handler configured.", ct).ConfigureAwait(false);
                                 return;
                             }
-                            var result = await ServerRequestHandler(capturedId, method, @params, ct).ConfigureAwait(false);
+                            var result = await ServerRequestHandler(capturedId, method!, @params, ct).ConfigureAwait(false);
                             await SendResponseAsync(capturedId, result, ct).ConfigureAwait(false);
                         }
-                        catch (Exception ex)
+                        catch
                         {
-                            try { await SendErrorResponseAsync(capturedId, -32603, ex.Message, ct).ConfigureAwait(false); } catch { }
+                            try { await SendErrorResponseAsync(capturedId, -32603, "Client could not handle the request.", ct).ConfigureAwait(false); } catch { }
                         }
                     }, ct);
                 }
                 else if (hasMethod)
                 {
-                    var method = methodNode!.GetValue<string>();
                     var @params = obj["params"] as JsonObject;
                     if (NotificationHandler is not null)
                     {
-                        try { await NotificationHandler(method, @params, ct).ConfigureAwait(false); }
+                        try { await NotificationHandler(method!, @params, ct).ConfigureAwait(false); }
                         catch (Exception ex) { StderrLineHandler?.Invoke($"[notification error] {ex.Message}"); }
                     }
                 }
-                else if (hasId && long.TryParse(idNode!.ToJsonString().Trim('"'), out var respId))
+                else if (!obj.ContainsKey("method") && hasId && long.TryParse(idNode!.ToJsonString().Trim('"'), out var respId))
                 {
                     if (_pending.TryRemove(respId, out var tcs))
                     {
@@ -217,9 +225,14 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
         }
         finally
         {
-            foreach (var kv in _pending)
-                kv.Value.TrySetCanceled();
-            _pending.Clear();
+            Interlocked.Exchange(ref _disconnecting, 1);
+            foreach (var request in _pending)
+            {
+                if (_pending.TryRemove(request.Key, out var pending))
+                    pending.TrySetException(new IOException("The provider closed its output before responding."));
+            }
+            if (!ct.IsCancellationRequested)
+                Disconnected?.Invoke();
         }
     }
 
@@ -243,21 +256,29 @@ public sealed class JsonRpcStdioTransport : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposing, 1) != 0)
+            return;
+
         await _cts.CancelAsync().ConfigureAwait(false);
         try
         {
             if (!_process.HasExited)
             {
-                _stdin.Close();
-                if (!_process.WaitForExit(1500))
-                    _process.Kill(entireProcessTree: true);
+                _process.Kill(entireProcessTree: true);
+                await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
             }
         }
         catch
         {
         }
-        _writeLock.Dispose();
-        _cts.Dispose();
-        _process.Dispose();
+        try
+        {
+            await Task.WhenAll(_stdoutLoop ?? Task.CompletedTask, _stderrLoop ?? Task.CompletedTask).ConfigureAwait(false);
+        }
+        finally
+        {
+            _process.Dispose();
+            _cts.Dispose();
+        }
     }
 }

@@ -100,9 +100,6 @@ public sealed class JsonlActionLog : IActionLog
                 if (!string.IsNullOrEmpty(dir))
                     Directory.CreateDirectory(dir);
                 File.AppendAllText(_filePath, JsonSerializer.Serialize(sanitized, JsonOpts) + Environment.NewLine, Encoding.UTF8);
-                var info = new FileInfo(_filePath);
-                _lastFileLength = info.Length;
-                _lastFileWriteUtc = info.LastWriteTimeUtc;
             }
             catch
             {
@@ -127,9 +124,16 @@ public sealed class JsonlActionLog : IActionLog
                         {
                             if (string.IsNullOrWhiteSpace(line))
                                 continue;
-                            var parsed = JsonSerializer.Deserialize<ActionLogEntry>(line, JsonOpts);
-                            if (parsed is not null)
-                                loaded.Add(parsed);
+                            try
+                            {
+                                var parsed = JsonSerializer.Deserialize<ActionLogEntry>(line, JsonOpts);
+                                if (parsed is not null)
+                                    loaded.Add(parsed);
+                            }
+                            catch (JsonException)
+                            {
+                                // Keep valid records on either side of an incomplete line.
+                            }
                         }
                         _memory.Clear();
                         _memory.AddRange(loaded);
@@ -139,7 +143,7 @@ public sealed class JsonlActionLog : IActionLog
                 }
                 catch
                 {
-                    // Ignore malformed tail lines or transient file sharing races
+                    // Retry on the next read after a transient sharing failure.
                 }
             }
 
@@ -162,13 +166,14 @@ public sealed class JsonlActionLog : IActionLog
 
         foreach (var e in entries)
         {
-            var details = (e.Details ?? string.Empty).Replace("|", "\\|").Replace("\n", " ");
-            var target = e.Target.Replace("|", "\\|").Replace("\n", " ");
-            sb.AppendLine($"| {e.TimestampUtc:yyyy-MM-dd HH:mm:ss} | {e.Provider} | {e.Action} | {target} | {e.Risk} | {e.Decision} | {e.Outcome} | {details} |");
+            sb.AppendLine($"| {e.TimestampUtc:yyyy-MM-dd HH:mm:ss} | {MarkdownCell(e.Provider)} | {MarkdownCell(e.Action)} | {MarkdownCell(e.Target)} | {MarkdownCell(e.Risk)} | {MarkdownCell(e.Decision)} | {MarkdownCell(e.Outcome)} | {MarkdownCell(e.Details)} |");
         }
 
         return sb.ToString();
     }
+
+    private static string MarkdownCell(string? value) =>
+        (value ?? string.Empty).Replace("|", "\\|").Replace("\r", " ").Replace("\n", " ");
 
     public void Clear()
     {

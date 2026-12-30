@@ -59,6 +59,7 @@ public static class OfficialCliLocator
         catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { }
+            ct.ThrowIfCancellationRequested();
             return (-1, string.Empty, "Timed out");
         }
     }
@@ -108,7 +109,10 @@ public static class OfficialCliLocator
         {
             try
             {
-                var candidate = Path.Combine(dir, exeName);
+                var location = dir.Trim('"');
+                if (!Path.IsPathFullyQualified(location))
+                    continue;
+                var candidate = Path.Combine(location, exeName);
                 if (File.Exists(candidate))
                     return candidate;
             }

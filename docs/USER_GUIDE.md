@@ -33,6 +33,7 @@
 ### 3. Condividere lo schermo
 - La cattura dello schermo è **spenta all'avvio**.
 - Scegli **Schermo intero** oppure una **Finestra specifica** e attiva il permesso di visione.
+- Per cambiare destinazione, disattiva la cattura, seleziona il nuovo bersaglio e riattivala.
 - Quando la cattura è attiva appare un **indicatore rosso sempre visibile** in alto nell'app e un banner compatto sempre in primo piano (`Condivisione schermo attiva — Stop`).
 - Dopo ogni azione approvata, l'agente riceve automaticamente una nuova schermata.
 
@@ -47,6 +48,7 @@
 - **App vietate**: password manager, app bancarie/wallet e terminali sono bloccati automaticamente.
 - **Finestre amministratore e UAC**: Open Space si ferma subito e ti restituisce il controllo.
 - **Stop immediato**: usa il pulsante **STOP** rosso o la scorciatoia globale **`Ctrl+Alt+S`**.
+- Dopo STOP puoi inviare una nuova richiesta. Per condividere lo schermo di nuovo, riattiva il permesso nella scheda **Schermo**.
 - **Limite di passi**: impostazione predefinita 20 passi per compito (configurabile) per proteggere la quota gratuita.
 - **Registro azioni**: esportabile e leggibile nella scheda **Registro**.
 

@@ -219,4 +219,25 @@ public sealed class SafetyEngineTests
         Assert.Equal(DecisionOutcome.Deny, decision.Outcome);
         Assert.Equal("blocked_app_or_hotkey", decision.ReasonCode);
     }
+
+    [Fact]
+    public void SharedStepLimit_UpdatesAndResetsBetweenAppAndServer()
+    {
+        var name = $"Local\\OpenSpace.Tests.Steps.{Guid.NewGuid():N}";
+        using var app = new StepLimiter(2, name);
+        using var server = new StepLimiter(2, name);
+        app.AddEstimatedTokens(10);
+
+        Assert.True(server.TryConsumeStep(out var first));
+        Assert.Equal(1, first);
+        Assert.Equal(1, app.CurrentSteps);
+        Assert.True(server.TryConsumeStep(out _));
+        Assert.False(server.TryConsumeStep(out _));
+
+        app.ResetSteps();
+        Assert.Equal(0, server.CurrentSteps);
+        Assert.Equal(10, app.EstimatedTokens);
+        Assert.True(server.TryConsumeStep(out var next));
+        Assert.Equal(1, next);
+    }
 }
