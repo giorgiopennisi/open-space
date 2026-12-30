@@ -2,7 +2,7 @@ namespace OpenSpace.Safety;
 
 /// <summary>
 /// Execution safety modes for Open Space.
-/// Always defaults to <see cref="Supervised"/>; no silent full-access mode exists.
+/// Standalone MCP defaults to Supervised. The desktop host selects its own policy.
 /// </summary>
 public enum SafetyMode
 {
@@ -15,7 +15,10 @@ public enum SafetyMode
     /// High-risk actions, open_app, hotkeys, and text typing still require explicit confirmation;
     /// blocked apps, password fields, and elevated/UAC windows remain unconditionally blocked.
     /// </summary>
-    Guided = 1
+    Guided = 1,
+
+    /// <summary>Automatic execution during an active desktop turn, under the Windows user's rights.</summary>
+    FullAccess = 2
 }
 
 public enum ActionType

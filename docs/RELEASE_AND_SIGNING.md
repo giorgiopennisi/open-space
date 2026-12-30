@@ -39,6 +39,6 @@ winget install --manifest winget/
 ## 4. Controlli pre-release obbligatori
 
 - [ ] Ricontrollare i termini di servizio di **Google Antigravity**, **OpenAI Codex** e **Anthropic Claude Code**.
-- [ ] Verificare di avere consenso esplicito prima di attivare la distribuzione pubblica di Claude Code.
+- [ ] Verificare che gli archivi contengano l’app, l’icona e MCP, senza CLI dei provider o motori web incorporati. Le note della versione si trovano in `docs/releases/v<version>.md`.
 - [ ] Verificare su una **macchina virtuale Windows pulita** che installazione, primo avvio, login Google, cattura schermo, Stop globale e disinstallazione riescano.
 - [ ] Verificare che secret scanning e push protection siano attivi sul repository GitHub.

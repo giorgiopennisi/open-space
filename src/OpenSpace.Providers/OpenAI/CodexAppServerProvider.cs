@@ -10,7 +10,7 @@ namespace OpenSpace.Providers.OpenAI;
 /// <summary>
 /// ChatGPT provider speaking the official `codex app-server --stdio` JSON-RPC protocol
 /// verified against codex-cli 0.180.0 generated JSON schemas.
-/// Never reads tokens directly; always uses approvalPolicy="on-request".
+/// Approval and sandbox policies are scoped to this thread and its turns.
 /// </summary>
 public sealed class CodexAppServerProvider : IAgentProvider
 {
@@ -20,6 +20,7 @@ public sealed class CodexAppServerProvider : IAgentProvider
     private string? _activeTurnId;
     private string? _lastCompletedTurnId;
     private string? _selectedModel;
+    private ProviderAccess _access;
     private long _reportedTokens;
     private readonly object _turnLock = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<AgentApprovalResponse>> _pendingApprovals = new();
@@ -175,6 +176,7 @@ public sealed class CodexAppServerProvider : IAgentProvider
         _executablePath ??= OfficialCliLocator.FindExecutable(Kind)
             ?? throw new FileNotFoundException("Eseguibile ufficiale 'codex' non trovato.");
         _selectedModel = options.ModelId == "default" ? null : options.ModelId;
+        _access = new ProviderAccess(options.AccessMode);
 
         var cwd = Directory.Exists(options.WorkingDirectory)
             ? options.WorkingDirectory
@@ -210,8 +212,8 @@ public sealed class CodexAppServerProvider : IAgentProvider
         var startParams = new JsonObject
         {
             ["cwd"] = cwd,
-            ["approvalPolicy"] = "on-request",
-            ["sandbox"] = "workspace-write"
+            ["approvalPolicy"] = _access.CodexApproval,
+            ["sandbox"] = _access.CodexSandbox
         };
         if (!string.IsNullOrWhiteSpace(_selectedModel))
             startParams["model"] = _selectedModel;
@@ -240,7 +242,7 @@ public sealed class CodexAppServerProvider : IAgentProvider
         var turnParams = new JsonObject
         {
             ["threadId"] = _threadId,
-            ["approvalPolicy"] = "on-request",
+            ["approvalPolicy"] = _access.CodexApproval,
             ["input"] = new JsonArray
             {
                 new JsonObject

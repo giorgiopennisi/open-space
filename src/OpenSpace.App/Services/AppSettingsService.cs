@@ -32,7 +32,11 @@ public sealed class AppSettingsService
                     parsed.MaxSteps = Math.Clamp(parsed.MaxSteps, 1, 500);
                     parsed.Language = string.Equals(parsed.Language, "en", StringComparison.OrdinalIgnoreCase) ? "en" : "it";
                     parsed.PreferredProvider = Enum.IsDefined(parsed.PreferredProvider) ? parsed.PreferredProvider : ProviderKind.GoogleAntigravity;
-                    parsed.SafetyMode = SafetyMode.Supervised;
+                    if (!Enum.IsDefined(parsed.SafetyMode))
+                        parsed.SafetyMode = SafetyMode.Supervised;
+                    if (parsed.Theme is not ("light" or "dark"))
+                        parsed.Theme = "system";
+                    parsed.SelectedModels ??= [];
                     parsed.ExtraBlockedApps ??= [];
                     if (string.IsNullOrWhiteSpace(parsed.WorkingDirectory))
                         parsed.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -42,7 +46,7 @@ public sealed class AppSettingsService
         }
         catch
         {
-            // Fall back to safe defaults
+            return new AppSettings { SafetyMode = SafetyMode.Supervised };
         }
         return new AppSettings();
     }

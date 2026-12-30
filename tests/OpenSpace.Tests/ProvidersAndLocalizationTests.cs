@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
-using OpenSpace.Providers.Anthropic;
 using OpenSpace.Providers.Common;
 using OpenSpace.Providers.Models;
 using OpenSpace.Safety;
@@ -110,16 +109,20 @@ public sealed class ProvidersAndLocalizationTests
         Assert.True(result["ok"]!.GetValue<bool>());
     }
 
+    [Theory]
+    [InlineData("{\"loggedIn\":true}", true)]
+    [InlineData("{\"loggedIn\":false}", false)]
+    [InlineData("{\"loggedIn\":\"true\"}", false)]
+    [InlineData("not signed in", false)]
+    public void Claude_UsesActualCliLoginState(string json, bool expected) =>
+        Assert.Equal(expected, ProtocolParsers.IsClaudeSignedIn(json));
+
     [Fact]
-    public async Task ClaudeCodeProvider_RefusesSessionWithoutAnthropicComplianceGate()
+    public void GoogleModelPicker_DisplaysFriendlyTextButSendsTheId()
     {
-        await using var provider = new ClaudeCodeProvider();
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            provider.StartSessionAsync(new ProviderSessionOptions
-            {
-                WorkingDirectory = Path.GetTempPath(),
-                AnthropicComplianceAcknowledged = false
-            }));
+        var model = Assert.Single(ProtocolParsers.ParseAgyModelsOutput("gemini-helium-low\tGemini Helium (Low)"));
+        Assert.Equal("gemini-helium-low", model.Id);
+        Assert.Equal("Gemini Helium (Low)", model.DisplayName);
     }
 
     [Fact]

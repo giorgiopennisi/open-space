@@ -13,7 +13,6 @@ public enum ProviderStatus
     NeedsSignIn,
     WaitingForCode,
     Ready,
-    ComplianceBlocked,
     Error
 }
 
@@ -41,7 +40,7 @@ public sealed record ProviderSessionOptions
     public required string WorkingDirectory { get; init; }
     public string? ModelId { get; init; }
     public bool DisableTelemetry { get; init; } = true;
-    public bool AnthropicComplianceAcknowledged { get; init; } = false;
+    public Safety.SafetyMode AccessMode { get; init; } = Safety.SafetyMode.Supervised;
     public McpServerLaunchConfig? McpServer { get; init; }
 }
 
@@ -64,7 +63,7 @@ public sealed record TextDeltaEvent(string Text, bool IsThought = false) : Provi
 public sealed record StatusEvent(ProviderStatus Status, string Message) : ProviderEvent(DateTimeOffset.UtcNow);
 public sealed record LoginUrlEvent(string Url, string Instructions) : ProviderEvent(DateTimeOffset.UtcNow);
 public sealed record ApprovalRequestedEvent(AgentApprovalRequest Request) : ProviderEvent(DateTimeOffset.UtcNow);
-public sealed record ToolCallEvent(string ToolName, string Status, string? Summary = null) : ProviderEvent(DateTimeOffset.UtcNow);
+public sealed record ToolCallEvent(string ToolName, string Status, string? CallId = null) : ProviderEvent(DateTimeOffset.UtcNow);
 public sealed record UsageEvent(long EstimatedTokens, string? QuotaNote = null) : ProviderEvent(DateTimeOffset.UtcNow);
 public sealed record TurnCompletedEvent(string? FinalText = null) : ProviderEvent(DateTimeOffset.UtcNow);
 public sealed record ProviderErrorEvent(string Message) : ProviderEvent(DateTimeOffset.UtcNow);

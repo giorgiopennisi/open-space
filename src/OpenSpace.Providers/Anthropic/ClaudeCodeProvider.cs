@@ -10,7 +10,6 @@ namespace OpenSpace.Providers.Anthropic;
 /// <summary>
 /// Claude provider using the unmodified official Claude Code CLI (`claude`).
 /// IMPORTANT: Does NOT provide any custom Claude.ai login UI.
-/// Gated behind explicit Anthropic compliance acknowledgement per project specification.
 /// </summary>
 public sealed class ClaudeCodeProvider : IAgentProvider
 {
@@ -28,7 +27,6 @@ public sealed class ClaudeCodeProvider : IAgentProvider
     public ProviderKind Kind => ProviderKind.ClaudeCode;
     public string DisplayName => "Claude (Claude Code CLI)";
     public bool IsSessionActive => _process is { HasExited: false };
-    public bool ComplianceAcknowledged { get; set; }
     public event EventHandler<ProviderEvent>? EventReceived;
 
     public async Task<ProviderDetectionResult> DetectAsync(CancellationToken ct = default)
@@ -38,24 +36,24 @@ public sealed class ClaudeCodeProvider : IAgentProvider
         {
             return new ProviderDetectionResult(
                 Kind, false, null, null, ProviderStatus.NotInstalled,
-                "claude non trovato. Installa Claude Code ufficiale (richiede almeno Claude Pro).");
+                "Installa Claude Code per collegare Claude.");
         }
 
         var (_, verOut, _) = await OfficialCliLocator.RunShortCommandAsync(
             _executablePath, "--version", TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
 
-        return new ProviderDetectionResult(
-            Kind, true, _executablePath, verOut.Trim(),
-            ComplianceAcknowledged ? ProviderStatus.Ready : ProviderStatus.ComplianceBlocked,
-            ComplianceAcknowledged
-                ? "Claude Code trovato. Accedi direttamente nel programma ufficiale `claude`."
-                : "Disabilitato finché non confermi il gate di conformità Anthropic nelle impostazioni.");
+        var (exit, status, _) = await OfficialCliLocator.RunShortCommandAsync(
+            _executablePath, "auth status --json", TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
+        var connected = exit == 0 && ProtocolParsers.IsClaudeSignedIn(status);
+        return new ProviderDetectionResult(Kind, true, _executablePath, verOut.Trim(),
+            connected ? ProviderStatus.Ready : ProviderStatus.NeedsSignIn,
+            connected ? "Claude Code connesso." : "Verifica l’accesso in Claude Code con claude auth login.");
     }
 
     public string GetInstallInstructions(string language) =>
         string.Equals(language, "en", StringComparison.OrdinalIgnoreCase)
-            ? "Install unmodified official Claude Code (`claude.exe`) and sign in directly inside `claude`. Open Space does not provide a custom Claude.ai login. Requires at least Claude Pro. Confirm Anthropic terms before enabling publicly."
-            : "Installa Claude Code ufficiale non modificato (`claude.exe`) e accedi direttamente dentro `claude`. Open Space non offre un proprio login Claude.ai. Richiede almeno Claude Pro. Chiedi conferma ad Anthropic prima di pubblicare questa integrazione.";
+            ? "Use the official Claude Code CLI. Sign in with claude auth login, then check the connection here."
+            : "Usa la CLI ufficiale Claude Code. Accedi con claude auth login e verifica qui la connessione.";
 
     public Task StartLoginAsync(CancellationToken ct = default)
     {
@@ -79,15 +77,6 @@ public sealed class ClaudeCodeProvider : IAgentProvider
     {
         await StopSessionAsync(ct).ConfigureAwait(false);
 
-        ComplianceAcknowledged = options.AnthropicComplianceAcknowledged;
-        if (!ComplianceAcknowledged)
-        {
-            Emit(new StatusEvent(
-                ProviderStatus.ComplianceBlocked,
-                "Integrazione Claude Code bloccata: attiva prima il consenso di conformità Anthropic."));
-            throw new InvalidOperationException("Anthropic compliance gate not acknowledged.");
-        }
-
         _executablePath ??= OfficialCliLocator.FindExecutable(Kind)
             ?? throw new FileNotFoundException("Eseguibile ufficiale 'claude' non trovato.");
         _activeModel = options.ModelId;
@@ -108,8 +97,7 @@ public sealed class ClaudeCodeProvider : IAgentProvider
             CreateNoWindow = true
         };
 
-        // Official non-interactive streaming flags with explicit manual permission mode.
-        // NEVER passes --dangerously-skip-permissions!
+        // The CLI handles sign-in and managed restrictions.
         psi.ArgumentList.Add("--print");
         psi.ArgumentList.Add("--input-format");
         psi.ArgumentList.Add("stream-json");
@@ -118,7 +106,7 @@ public sealed class ClaudeCodeProvider : IAgentProvider
         psi.ArgumentList.Add("--verbose");
         psi.ArgumentList.Add("--include-partial-messages");
         psi.ArgumentList.Add("--permission-mode");
-        psi.ArgumentList.Add("default");
+        psi.ArgumentList.Add(new ProviderAccess(options.AccessMode).ClaudePermission);
 
         if (!string.IsNullOrWhiteSpace(_activeModel))
         {
@@ -157,7 +145,7 @@ public sealed class ClaudeCodeProvider : IAgentProvider
         var readToken = _readCts.Token;
         _stdoutLoop = ReadLoopAsync(process, readToken);
         _stderrLoop = ReadErrorsAsync(process, readToken);
-        Emit(new StatusEvent(ProviderStatus.Ready, "Sessione Claude Code ufficiale avviata (modalità permessi manuale)."));
+        Emit(new StatusEvent(ProviderStatus.Ready, "Sessione Claude Code avviata."));
     }
 
     private async Task ReadErrorsAsync(Process process, CancellationToken ct)

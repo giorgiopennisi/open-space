@@ -12,6 +12,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\OpenSpace.App\Models\AppModels.cs" Link="App\AppModels.cs" />
+    <Compile Include="..\..\src\OpenSpace.App\Services\AppSettingsService.cs" Link="App\AppSettingsService.cs" />
+    <Compile Include="..\..\src\OpenSpace.App\Services\OpenSpaceOrchestrator.cs" Link="App\OpenSpaceOrchestrator.cs" />
     <ProjectReference Include="..\..\src\OpenSpace.Safety\OpenSpace.Safety.csproj" />
     <ProjectReference Include="..\..\src\OpenSpace.Providers\OpenSpace.Providers.csproj" />
     <ProjectReference Include="..\..\src\OpenSpace.Mcp\OpenSpace.Mcp.csproj" />

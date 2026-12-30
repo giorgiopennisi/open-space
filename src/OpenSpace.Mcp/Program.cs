@@ -89,6 +89,7 @@ public static class Program
         string? stepCounter = null;
         var maxSteps = 20;
         var captureEnabled = false;
+        var captureOnDemand = false;
         int? monitorIndex = null;
         string? displayName = null;
         long? windowHwnd = null;
@@ -104,9 +105,12 @@ public static class Program
             switch (args[i])
             {
                 case "--mode" when i + 1 < args.Length:
-                    mode = string.Equals(args[++i], "guided", StringComparison.OrdinalIgnoreCase)
-                        ? SafetyMode.Guided
-                        : SafetyMode.Supervised;
+                    mode = args[++i].ToLowerInvariant() switch
+                    {
+                        "guided" => SafetyMode.Guided,
+                        "full" => SafetyMode.FullAccess,
+                        _ => SafetyMode.Supervised
+                    };
                     break;
                 case "--approval-pipe" when i + 1 < args.Length:
                     pipeName = args[++i];
@@ -121,7 +125,9 @@ public static class Program
                     maxSteps = Math.Clamp(n, 1, 500);
                     break;
                 case "--capture-mode" when i + 1 < args.Length:
-                    captureEnabled = string.Equals(args[++i], "enabled", StringComparison.OrdinalIgnoreCase);
+                    var captureMode = args[++i].ToLowerInvariant();
+                    captureOnDemand = captureMode == "on-demand";
+                    captureEnabled = captureMode == "enabled" || captureOnDemand;
                     break;
                 case "--capture-monitor":
                     if (i + 1 >= args.Length || !int.TryParse(args[++i], out var m) || m < 0)
@@ -161,6 +167,10 @@ public static class Program
             }
         }
 
+        if (mode == SafetyMode.FullAccess && (string.IsNullOrWhiteSpace(pipeName) || string.IsNullOrWhiteSpace(stopEvent)))
+            throw new ArgumentException("Full access requires an active Open Space desktop session.");
+        if (captureOnDemand && mode != SafetyMode.FullAccess)
+            throw new ArgumentException("On-demand capture requires a full access desktop session.");
         if ((windowHwnd.HasValue && (monitorIndex.HasValue || displayName is not null)) ||
             (monitorIndex.HasValue && displayName is not null) || (windowProcessId.HasValue && !windowHwnd.HasValue))
             throw new ArgumentException("Select one capture target and pair --capture-window-process with --capture-hwnd.");
@@ -173,6 +183,7 @@ public static class Program
             StepCounterName = stepCounter,
             MaxSteps = maxSteps,
             ScreenCaptureEnabled = captureEnabled,
+            CaptureOnDemand = captureOnDemand,
             AllowedMonitorIndex = monitorIndex,
             AllowedDisplayName = displayName,
             AllowedWindowHwnd = windowHwnd,

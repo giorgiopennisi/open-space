@@ -1,36 +1,30 @@
-# Informativa sulla privacy / Privacy Notice
+# Dati e privacy / Data and privacy
 
 ## Italiano
 
-### Principi
-- **Open Space non ha server cloud propri**, non raccoglie telemetria propria e non rivende dati.
-- **Nessuna chiave API e nessun token gestito da Open Space**: l'accesso avviene esclusivamente tramite i programmi ufficiali dei fornitori (`agy`, `codex`, `claude`), che conservano localmente i propri token secondo le regole di ciascun fornitore.
+Open Space 2.0 usa i programmi ufficiali installati sul PC. Google Antigravity, OpenAI Codex e Claude Code gestiscono le rispettive sessioni. Open Space non gestisce un servizio cloud proprio. La CLI scelta può inviare al fornitore messaggi, file, risultati degli strumenti e contenuti dello schermo, secondo le impostazioni del servizio e dell’account.
 
-### Dove vanno le schermate e il testo
-Quando consenti la cattura dello schermo:
-1. Le immagini dello schermo o della finestra scelta e il testo estratto via UI Automation vengono restituiti dal server MCP locale all'agente ufficiale selezionato (**Google Antigravity**, **OpenAI Codex** o **Anthropic Claude Code**).
-2. L'agente ufficiale invia tali schermate e messaggi al **cloud del fornitore scelto**, secondo l'informativa privacy e i termini del tuo account.
-3. **Avviso Google Antigravity**: Antigravity può utilizzare le interazioni per migliorare i prodotti; puoi **disattivare questa opzione nelle impostazioni** del tuo account/CLI (`--disable-telemetry` ove supportato da `agy` e nelle impostazioni Google/Antigravity). Open Space espone un interruttore dedicato per passare `--disable-telemetry` ad `agy acp`.
-4. **Dati sensibili**: l'elenco delle app vietate blocca password manager, app bancarie/wallet e terminali, ma resta responsabilità dell'utente non condividere finestre con dati sensibili (es. email private, documenti sanitari, codici 2FA).
+**Accesso completo è attivo al primo avvio, anche dopo l’aggiornamento dalla 1.x.** Durante un compito il provider può utilizzare comandi e file con i diritti dell’utente Windows senza conferme in Open Space. Anche il testo di pagine e documenti può influenzare il modello. Valuta l’uso di una macchina virtuale isolata.
 
-### Dati salvati localmente
-- Preferenze UI (lingua, limite di passi, modalità cattura, flag conformità Claude, stato telemetria `agy`).
-- **Registro delle azioni** (`%LOCALAPPDATA%\OpenSpace\logs\actions.jsonl`): data/ora, nome azione, app/titolo sintetico, decisione di sicurezza e risultato. **Non salva password, token, codici di login o screenshot grezzi.**
+### Schermo e voce
 
-### Conservazione e cancellazione
-Puoi svuotare il registro azioni direttamente dall'app oppure eliminare la cartella `%LOCALAPPDATA%\OpenSpace\`.
+- **Schermo su richiesta** consente all’agente di richiedere la vista selezionata durante il compito. All’avvio è selezionato il primo monitor disponibile. L’indicatore compare prima della lettura e rimane fino al termine del compito. Disattiva questa opzione in **Schermo** per impedire l’acquisizione su richiesta tramite MCP.
+- **Cattura dopo ogni azione** è indipendente e inizialmente disattivata. Quando è attiva, gli strumenti MCP possono allegare anche un’immagine dopo un’azione. Per escludere tutte le catture MCP disattiva entrambe le funzioni.
+- L’elenco delle finestre può rivelare i titoli anche a cattura disattivata. Un’immagine del monitor può includere contenuti di altre app. Usa una singola finestra e chiudi documenti, notifiche o altri contenuti riservati. Le limitazioni MCP non coprono gli strumenti nativi dei provider.
+- La dettatura usa il riconoscimento vocale di Windows. Le frasi riconosciute possono avviare operazioni o correggerle durante l’esecuzione.
 
----
+### Dati locali
+
+Le preferenze in `%LOCALAPPDATA%\OpenSpace\settings.json` includono tema, lingua, modello per provider, accesso, lettura su richiesta, directory di lavoro, app escluse, limite di passi e opzione di telemetria di Antigravity. L’interruttore passa `--disable-telemetry` ad `agy acp`.
+
+Il registro `%LOCALAPPDATA%\OpenSpace\logs\actions.jsonl` può contenere nomi e titoli di finestre, orari, azioni, esiti ed errori. Open Space filtra alcuni formati di segreti, registra la lunghezza del testo digitato e non salva immagini nel registro. Rivedi il report prima di condividerlo. **Svuota registro** riguarda il registro locale. Le esportazioni Markdown, i dati conservati dalle CLI e la cronologia dei servizi restano separati.
 
 ## English
 
-### Principles
-- **Open Space operates no cloud servers of its own**, collects no first-party telemetry, and never sells data.
-- **No API keys or copied tokens**: authentication is performed solely inside each provider's unmodified official executable (`agy`, `codex`, `claude`).
+Open Space 2.0 uses the official local CLIs. The selected provider can receive prompts, file contents, tool results and screenshots under your account settings. Open Space operates no cloud service of its own.
 
-### Where Screenshots and Text Go
-When you enable screen sharing:
-1. Captured PNG images and UI Automation snippets are returned by the local MCP server to your selected official agent (**Google Antigravity**, **OpenAI Codex**, or **Anthropic Claude Code**).
-2. That official agent transmits them to the **selected provider's cloud** under your account's terms and privacy policy.
-3. **Google Antigravity notice**: Antigravity may use interactions to improve Google products; you can disable this in your account/CLI settings. Open Space includes a toggle to pass `--disable-telemetry` when launching `agy acp`.
-4. Open Space blocks password managers, banking apps, and terminals, and saves only redacted local action logs (no passwords, tokens, login codes, or raw screenshots) under `%LOCALAPPDATA%\OpenSpace\`.
+**Full access** is enabled initially, including upgrades from 1.x. When you send a task, the CLI can run commands and modify files under your Windows account without Open Space confirmation. Use an isolated environment for untrusted content.
+
+**Screen on demand** lets the agent request images or UI text from the selected view during a task, initially the first display. An indicator appears before the first read and remains until the task ends. Automatic capture after each action is a separate option, initially off. Disable both in **Screen** to prevent MCP captures. Window lists can still reveal titles. A display can include other apps. MCP limits do not govern native provider tools. Windows dictation may send recognized speech as a task or correction.
+
+Preferences and a filtered activity log are stored under `%LOCALAPPDATA%\OpenSpace\`. The log may contain window titles, action metadata and errors. It records text lengths and omits screenshots. Check exported reports before sharing. Clearing the app log leaves exports, CLI files and provider history untouched.

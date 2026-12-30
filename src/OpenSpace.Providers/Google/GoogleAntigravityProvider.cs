@@ -137,10 +137,7 @@ public sealed class GoogleAntigravityProvider : IAgentProvider
         _executablePath ??= OfficialCliLocator.FindExecutable(Kind)
             ?? throw new FileNotFoundException("Eseguibile ufficiale 'agy' non trovato.");
 
-        var args = new List<string> { "acp", "--stdio" };
-        if (options.DisableTelemetry)
-            args.Add("--disable-telemetry");
-
+        var access = new ProviderAccess(options.AccessMode);
         var psi = new ProcessStartInfo
         {
             FileName = _executablePath,
@@ -148,10 +145,9 @@ public sealed class GoogleAntigravityProvider : IAgentProvider
                 ? options.WorkingDirectory
                 : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
         };
-        foreach (var a in args)
+        foreach (var a in access.GoogleArguments(options.DisableTelemetry))
             psi.ArgumentList.Add(a);
 
-        // NEVER pass --dangerously-skip-permissions!
         var transport = new JsonRpcStdioTransport(psi)
         {
             NotificationHandler = HandleNotificationAsync,
@@ -333,7 +329,8 @@ public sealed class GoogleAntigravityProvider : IAgentProvider
             if (!string.IsNullOrEmpty(text))
                 Emit(new TextDeltaEvent(text, isThought));
             if (!string.IsNullOrEmpty(toolName))
-                Emit(new ToolCallEvent(toolName, toolStatus ?? "running"));
+                Emit(new ToolCallEvent(toolName, toolStatus ?? "running",
+                    (@params?["update"] ?? @params)?["toolCallId"]?.ToString()));
         }
         return Task.CompletedTask;
     }

@@ -1,5 +1,13 @@
 # Verifiche di Open Space
 
+## Versione 2.0.0
+
+- Su Windows x64, compilazione Release della soluzione, build mirate di App e MCP con .NET 10.0.405 e **85 test xUnit superati**. Verificata anche la pubblicazione self-contained dell’app, con icona e senza binari WebView2 o Chromium.
+- Prova con la CLI Google Antigravity già autenticata e Gemini Helium (High) su una build di collaudo. Un solo `open_app` ha aperto Calcolatrice senza dialoghi. Il registro ha indicato `automatic` e `ok`, il contatore ha raggiunto 1/20 e il processo di Windows è partito allo stesso secondo. Nessuna cattura MCP nel test.
+- Con Codex CLI 0.180.0, un thread temporaneo senza prompt ha restituito `approvalPolicy=never` e `sandbox.type=dangerFullAccess`. Claude Code 2.1.358 ha mostrato le opzioni previste e ha segnalato di non avere un account connesso. Nessuna operazione reale è stata inviata ai due modelli.
+- Controlli WinUI in italiano e inglese, temi chiaro e scuro, layout esteso e compatto, stato degli account, bozze, Ctrl+N, filtro del registro e scorciatoia STOP a riposo. Per la prova compatta è stata usata una build con dimensione iniziale e preferenze di test isolate.
+- I test MCP con periferiche simulate controllano che il server sia inattivo senza un turno desktop, che la lettura su richiesta non alleghi immagini ai clic e che un’acquisizione esplicita riceva il PNG. La modalità supervisionata del server standalone resta coperta.
+
 ## Versione 1.0.2
 
 Il 30 dicembre 2026 è stata provata la `v1.0.1` installata con l'account Google Antigravity già collegato (`agy 1.6.6`). L'agente ha richiesto il consenso per `open_app` su `notepad.exe`. Dopo le conferme, il registro MCP ha riportato `approved` e `ok`, il contatore è passato da 0 a 1 e Blocco note si è aperto. La cattura è rimasta spenta durante la prova.

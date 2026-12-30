@@ -148,8 +148,11 @@ jobs:
           $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $env:PORTABLE_PATH).Path)
           try {
             $names = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
-            foreach ($exe in @('OpenSpace.App.exe', 'mcp/OpenSpace.Mcp.exe')) {
+            foreach ($exe in @('OpenSpace.App.exe', 'mcp/OpenSpace.Mcp.exe', 'Assets/OpenSpace.ico')) {
               if ($names -notcontains $exe) { throw "Missing $exe from the portable archive" }
+            }
+            if ($names -match '(?i)(webview2|chromium|libcef|chrome_elf)') {
+              throw 'Unexpected embedded browser files in the portable archive'
             }
           } finally {
             $zip.Dispose()
@@ -164,7 +167,7 @@ jobs:
             if ($install.ExitCode -ne 0) { throw "Installer exit code: $($install.ExitCode)" }
             $app = Join-Path $installDir 'OpenSpace.App.exe'
             $mcp = Join-Path $installDir 'mcp/OpenSpace.Mcp.exe'
-            foreach ($file in @($app, $mcp, $uninstaller)) {
+            foreach ($file in @($app, $mcp, $uninstaller, (Join-Path $installDir 'Assets/OpenSpace.ico'))) {
               if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Installer did not create $file" }
             }
             $start = [Diagnostics.ProcessStartInfo]::new($mcp)
@@ -204,7 +207,14 @@ jobs:
             'NotSigned' { 'Installer senza firma Authenticode.' }
             default { throw "Unexpected installer signature status: $signature" }
           }
+          $notes = "docs/releases/v${{ steps.ver.outputs.version }}.md"
           @(
+            if (Test-Path -LiteralPath $notes -PathType Leaf) {
+              Get-Content -LiteralPath $notes -Encoding utf8
+              ''
+              '### Verifiche e download'
+              ''
+            }
             'Build e test automatici su Windows x64 superati.'
             'Archivio portatile, installazione, server MCP installato e disinstallazione verificati.'
             $signingNote

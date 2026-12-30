@@ -13,10 +13,14 @@ public sealed class AppSettings
 {
     public string Language { get; set; } = "it";
     public ProviderKind PreferredProvider { get; set; } = ProviderKind.GoogleAntigravity;
-    public SafetyMode SafetyMode { get; set; } = SafetyMode.Supervised;
+    // v1 wrote a SafetyMode value but always reset it on startup. Persist the v2 choice separately.
+    [System.Text.Json.Serialization.JsonPropertyName("DesktopAccess")]
+    public SafetyMode SafetyMode { get; set; } = SafetyMode.FullAccess;
+    public bool ScreenOnDemand { get; set; } = true;
+    public string Theme { get; set; } = "system";
+    public Dictionary<ProviderKind, string> SelectedModels { get; set; } = [];
     public int MaxSteps { get; set; } = 20;
     public bool DisableAgyTelemetry { get; set; } = true;
-    public bool AnthropicComplianceAcknowledged { get; set; } = false;
     public List<string> ExtraBlockedApps { get; set; } = [];
     public string WorkingDirectory { get; set; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 }
@@ -28,6 +32,7 @@ public sealed class ChatMessageItem : INotifyPropertyChanged
     public string RoleLabel { get; }
     public string TimestampText { get; }
     public string AccentHex { get; }
+    public string CopyLabel { get; init; } = string.Empty;
 
     public string Text
     {
@@ -65,4 +70,18 @@ public sealed record CaptureTargetChoice(
     uint? WindowProcessId = null)
 {
     public override string ToString() => DisplayLabel;
+}
+
+public sealed record ActivityRow(ActionLogEntry Entry)
+{
+    public string Heading => $"{Entry.TimestampUtc.ToLocalTime():g}   ·   {Entry.Action}";
+    public string Outcome => Entry.Outcome;
+    public string Target => Entry.Target;
+    public string Description => string.Join("   ·   ", new[] { Entry.Provider, Entry.Risk, Entry.Decision, Entry.Details }
+        .Where(value => !string.IsNullOrEmpty(value)));
+
+    public static bool Matches(ActionLogEntry entry, string query, bool issuesOnly) =>
+        (!issuesOnly || entry.Outcome != "ok") &&
+        (query.Length == 0 || new[] { entry.Target, entry.Action, entry.Provider, entry.Outcome, entry.Details, entry.Decision, entry.Risk }
+            .Any(value => value?.Contains(query, StringComparison.OrdinalIgnoreCase) == true));
 }

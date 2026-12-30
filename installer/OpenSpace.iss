@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "2.0.0"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\artifacts\publish\app"
@@ -23,6 +23,7 @@ OutputBaseFilename=OpenSpace-Setup-{#AppVersion}-x64
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\src\OpenSpace.App\Assets\OpenSpace.ico
 LicenseFile=..\LICENSE
 UninstallDisplayIcon={app}\OpenSpace.App.exe
 
@@ -35,6 +36,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; Remove unused SDK binaries left by upgrades from Open Space 1.x.
+[InstallDelete]
+Type: files; Name: "{app}\Microsoft.Web.WebView2.Core.dll"
+Type: files; Name: "{app}\Microsoft.Web.WebView2.Core.Projection.dll"
+Type: files; Name: "{app}\WebView2Loader.dll"
 
 [Icons]
 Name: "{group}\Open Space"; Filename: "{app}\OpenSpace.App.exe"

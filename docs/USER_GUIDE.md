@@ -1,72 +1,43 @@
-# Guida utente / User Guide
+# Open Space 2.0 · Guida utente / User guide
 
 ## Italiano
 
-### 1. Requisiti
-- Windows 10 (build 19041+) o Windows 11 (64 bit).
-- **Non eseguire Open Space come amministratore.** Per le prime prove si consiglia una macchina virtuale Windows.
-- Nessuna chiave API richiesta: si utilizza l'account del fornitore tramite il programma ufficiale.
+### Prima di inviare un’attività
 
-### 2. Collegare un account
+Avvia l’app come utente Windows standard. In **Account** controlla che la CLI ufficiale sia installata e che l’accesso sia attivo. Google usa `agy acp --login` con un codice temporaneo. ChatGPT usa il flusso di accesso del server Codex. Per Claude esegui `claude auth login` nel programma ufficiale e scegli **Verifica Claude Code**. Gli eventuali passaggi nel browser si svolgono nel browser di sistema.
 
-#### Google (Antigravity / `agy acp`)
-1. Apri **Account** nella barra laterale e scegli **Google (Antigravity)**.
-2. Se `agy` non è presente, clicca **Installa / Trova agy**.
-3. Clicca **Accedi con Google**: Open Space avvia `agy acp --login`.
-4. Si apre la pagina di accesso Google nel browser.
-5. Copia il codice mostrato e incollalo nel campo **Codice di accesso** in Open Space, poi clicca **Invia codice**.
-6. Open Space passa il codice direttamente allo standard input di `agy`, che conserva la sessione nel proprio archivio ufficiale.
-7. Modello predefinito per account gratuiti: **Helium**. Puoi cambiare modello scegliendo tra quelli restituiti da `agy` (incluso **Hydrogen** se disponibile sul tuo account).
+Nella barra superiore scegli fornitore e modello. L’app ricorda l’ultima selezione manuale per ciascun provider. Si può cambiare fornitore a compito concluso. Il cambio chiude la sessione precedente. La trascrizione visibile non viene trasferita al nuovo fornitore.
 
-#### ChatGPT (Codex / `codex app-server`)
-1. Scegli **ChatGPT (Codex)**.
-2. Clicca **Trova codex** o installa Codex CLI tramite il canale ufficiale.
-3. Usa il pulsante di accesso per eseguire il flusso ufficiale di Codex (`codex app-server` / `account/login/start`).
-4. Verifica nella UI lo stato del piano e i limiti del tuo account (sul piano gratuito la disponibilità può variare in base al fornitore).
+### Accesso e limiti
 
-#### Claude (Claude Code / `claude`)
-> **Nota di conformità**: Open Space **non** offre un proprio login Claude.ai. Usa esclusivamente Claude Code ufficiale non modificato. Prima della distribuzione pubblica di questa integrazione è opportuno ottenere conferma scritta da Anthropic.
-1. Attiva la casella di consenso conformità Anthropic nelle impostazioni solo se hai verificato i termini correnti.
-2. Accedi autonomamente nel programma ufficiale `claude` dal tuo terminale.
-3. Open Space rileverà `claude` e comunicherà in modalità `stream-json` con `--mcp-config`.
+| Modalità | Operazioni MCP | Provider |
+|---|---|---|
+| **Accesso completo** | Controllo automatico dell’attività in corso. Nessun dialogo di conferma. | Le CLI ricevono le opzioni di accesso completo per la sessione. Possono eseguire comandi, modificare file e usare la rete. |
+| **Guidata** | Spostamento e scorrimento automatici. Conferme per le azioni sensibili. | Open Space mostra le richieste interattive supportate da Google e Codex. Claude usa la sua modalità predefinita. |
+| **Supervisionata** | Ogni azione che modifica il PC richiede conferma. | Come in modalità guidata. |
 
-### 3. Condividere lo schermo
-- La cattura dello schermo è **spenta all'avvio**.
-- Scegli **Schermo intero** oppure una **Finestra specifica** e attiva il permesso di visione.
-- Per cambiare destinazione, disattiva la cattura, seleziona il nuovo bersaglio e riattivala.
-- Quando la cattura è attiva appare un **indicatore rosso sempre visibile** in alto nell'app e un banner compatto sempre in primo piano (`Condivisione schermo attiva — Stop`).
-- Dopo ogni azione approvata, l'agente riceve automaticamente una nuova schermata.
+**La 2.0 parte con Accesso completo anche dopo l’aggiornamento dalla 1.x.** La modalità scelta successivamente rimane memorizzata. L’avviso nella chat mostra la modalità corrente prima dell’invio. Le impostazioni della sessione non sostituiscono le restrizioni di Windows, del servizio o dell’organizzazione. Le esclusioni e il limite di passi valgono per MCP. Un agente può usare i propri strumenti nativi al di fuori di tali limiti. Per lavorare su materiale non fidato usa un ambiente isolato.
 
-### 4. Usare la voce
-- Clicca il pulsante **Microfono** (dettatura Windows) per avviare un compito a voce.
-- Mentre l'agente lavora puoi dettare o scrivere:
-  - una **correzione** (inviata come guida / `turn/steer` su Codex o accodata/reindirizzata sugli altri provider),
-  - la parola **«stop» / «ferma» / «fermati» / «cancel»** per arrestare immediatamente l'esecuzione.
+### Schermo
 
-### 5. Sicurezza e controllo
-- **Modalità supervisionata obbligatoria all'avvio**: ogni clic, digitazione, scorciatoia, scorrimento o apertura app chiede conferma esplicita.
-- **App vietate**: password manager, app bancarie/wallet e terminali sono bloccati automaticamente.
-- **Finestre amministratore e UAC**: Open Space si ferma subito e ti restituisce il controllo.
-- **Stop immediato**: usa il pulsante **STOP** rosso o la scorciatoia globale **`Ctrl+Alt+S`**.
-- Dopo STOP puoi inviare una nuova richiesta. Per condividere lo schermo di nuovo, riattiva il permesso nella scheda **Schermo**.
-- **Limite di passi**: impostazione predefinita 20 passi per compito (configurabile) per proteggere la quota gratuita.
-- **Registro azioni**: esportabile e leggibile nella scheda **Registro**.
+Con accesso completo è attivo **Schermo su richiesta**. All’avvio è selezionato il primo monitor disponibile. Prima di inviare il compito puoi scegliere una singola finestra o disattivare la lettura in **Schermo**. Alla prima richiesta di immagine o albero dei controlli compare l’indicatore, che rimane visibile fino alla fine del compito. La vista può essere inviata al provider. Una finestra scomparsa non viene sostituita con l’intero monitor durante un aggiornamento dell’elenco.
 
----
+L’opzione **Cattura dopo ogni azione** allega automaticamente un’immagine alla risposta degli strumenti MCP che modificano il PC, quando disponibile. Disattivandola si torna alla precedente impostazione di lettura. In modalità guidata e supervisionata lo schermo è inizialmente disattivato. La selezione della vista riguarda la cattura, non il raggio d’azione del mouse o dei comandi nativi.
+
+### Chat e attività
+
+- Le tre azioni rapide compilano la bozza. Puoi modificarla prima di inviarla. Usa **Invio** per inviare e **Maiusc+Invio** per aggiungere una riga.
+- **Detta** attiva il microfono Windows. Una frase riconosciuta può avviare un compito. Durante l’esecuzione, parla o usa il campo di correzione. Claude accoda le correzioni al termine del turno.
+- **STOP**, **Ctrl+Alt+S** o il comando vocale “ferma” interrompono sessione e dettatura. Le operazioni già effettuate restano valide. Verifica nelle impostazioni che la scorciatoia sia disponibile.
+- **Ctrl+N** avvia una nuova chat a compito concluso, azzera i contatori e libera la cronologia visualizzata. Il registro delle attività rimane disponibile.
+- Il registro mostra gli ultimi 500 eventi con orari locali. Cerca per azione, app o provider, oppure seleziona **Solo problemi**. L’esportazione Markdown salva gli ultimi 500 eventi, anche quelli nascosti dai filtri, nella cartella Documenti, con orari UTC.
 
 ## English
 
-### 1. Requirements
-- Windows 10 (build 19041+) or Windows 11 (x64).
-- **Do not run Open Space as Administrator.** Use a Windows VM for initial testing.
-- No API keys required: Open Space launches each provider's unmodified official CLI.
+Open Space 2.0 starts with **Full access**, including upgrades from 1.x. Google Antigravity, OpenAI Codex and Claude Code can run commands and modify files with your Windows account’s rights without an Open Space prompt. Before sending your first task, select **Access & limits → Supervised** for per-action MCP prompts or **Guided** for automatic movement and scrolling. Your choice persists. MCP step limits and exclusions do not govern native provider tools. Use an isolated environment for untrusted tasks.
 
-### 2. Connecting an Account
-- **Google (`agy acp`)**: Find or install `agy`, click **Sign in with Google** (`agy acp --login`), paste the browser verification code into Open Space, and select **Helium** (default for free accounts) or any model returned by `agy` (including **Hydrogen**).
-- **ChatGPT (`codex app-server`)**: Connect via Codex's official `app-server` stdio JSON-RPC interface.
-- **Claude (`claude`)**: No custom Claude.ai login is offered. Gated behind explicit Anthropic compliance confirmation; sign in directly inside unmodified Claude Code.
+Open **Accounts** to verify the official CLIs. Google and ChatGPT use the provider’s login flow. Sign in to Claude Code using `claude auth login`. The app uses the system browser when needed. Select a provider and model at the top. Each provider remembers its last manually selected model.
 
-### 3. Screen Sharing, Voice, and Safety
-- Screen capture is **off by default** and shows a **persistent visible indicator** whenever active.
-- Dictation lets you start tasks, send live corrections while the agent runs, and say **"stop"** to halt immediately.
-- Open Space always starts in **Supervised** mode, enforces a blocked-apps list (password managers, banking apps, terminals), halts on elevated/UAC windows, enforces a step limit, and provides a global emergency hotkey (`Ctrl+Alt+S`).
+**Screen on demand** starts enabled in Full access. It allows the agent to request the selected display or window during a task, initially the first display. An indicator appears on the first read and remains until the task ends. Choose a window or disable on-demand reads in **Screen** before sending a task. Automatic capture after each action is a separate option. Screen selection does not restrict keyboard or mouse input.
+
+Edit a quick draft before sending it. Press **Enter** to send, **Shift+Enter** for a new line and **Ctrl+N** for a new chat. Use the correction field or dictate while the agent is working. **STOP**, **Ctrl+Alt+S** or saying “stop” while listening ends the session and dictation. Completed actions are not undone. **Activity log** can filter the last 500 entries. Markdown export includes all 500 recent events in UTC regardless of the filter.

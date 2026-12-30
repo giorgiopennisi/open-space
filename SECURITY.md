@@ -2,15 +2,14 @@
 
 ## Modello di sicurezza
 
-Open Space permette a un agente AI di osservare lo schermo e interagire con Windows tramite mouse e tastiera. Poiché un agente può sbagliare o essere ingannato da testo malevolo sullo schermo (prompt injection), la sicurezza è integrata in `OpenSpace.Safety` e applicata sia nell'interfaccia sia nel server MCP (`OpenSpace.Mcp`):
+**Il desktop 2.0 usa Accesso completo per impostazione predefinita, anche dopo un aggiornamento dalla 1.x.** I programmi ufficiali possono eseguire comandi e modificare file con i diritti dell’utente senza conferma. La modalità scelta successivamente in **Accesso e limiti** resta memorizzata. Comandi, strumenti esterni e connessioni di rete dei provider non passano necessariamente da MCP.
 
-- **Modalità supervisionata obbligatoria all'avvio** (`Supervised`): ogni azione sul PC richiede conferma esplicita dell'utente.
-- **Fail-closed**: se il server MCP viene avviato in modalità supervisionata senza un canale di conferma attivo e raggiungibile, tutte le azioni invasive sono rifiutate automaticamente.
-- **Elenco di app vietate**: password manager, app bancarie/wallet, terminali e strumenti di amministrazione sono bloccati per nome processo, percorso eseguibile, classe finestra e titolo.
-- **Rilevamento UAC ed elevazione**: se la finestra attiva è elevata (amministratore / `consent.exe`) o se Open Space stesso viene avviato come amministratore, l'automazione si ferma e passa il controllo all'utente.
-- **Stop immediato e limite di passi**: pulsante Stop sempre visibile, scorciatoia globale (`Ctrl+Alt+S` e supporto arresto rapido) e limite di passi configurabile.
-- **Contenuto dello schermo non fidato**: il testo letto tramite UI Automation o restituito dagli strumenti è incapsulato e trattato come dato non fidato.
-- **Gestione credenziali**: Open Space non legge, non copia e non salva token dei fornitori. Ogni login è gestito direttamente dal programma ufficiale del fornitore (`agy`, `codex`, `claude`).
+- Il server MCP standalone parte in modalità supervisionata. Se la conferma è richiesta e il canale non risponde, l’azione viene negata. In accesso completo il server verifica tramite Named Pipe che il desktop abbia un compito attivo prima di ogni chiamata. Senza risposta la chiamata fallisce.
+- Per gli strumenti MCP restano attivi il limite di passi, le esclusioni di applicazioni e scorciatoie, il blocco dei campi password e l’arresto in caso di elevazione o UAC. Questi controlli non creano un ambiente isolato.
+- La vista selezionata è accessibile su richiesta dell’agente in accesso completo. L’indicatore compare prima della prima lettura. Per i dettagli vedi [privacy](docs/PRIVACY.md).
+- Il testo letto con UI Automation viene delimitato come dato non fidato. Alcuni schemi sospetti bloccano le azioni automatiche. Un filtro non può riconoscere tutte le istruzioni ostili. Per contenuti non fidati usa una macchina virtuale isolata.
+- **STOP** e **Ctrl+Alt+S** interrompono la sessione e la dettatura. Le azioni già compiute non vengono annullate.
+- Le CLI gestiscono le credenziali. Il registro può contenere informazioni riservate, anche dopo il filtraggio. Controlla il contenuto prima di condividerlo.
 
 ## Segnalazione di vulnerabilità
 

@@ -1,24 +1,28 @@
-# Open Space
+# Open Space 2.0
 
-> Open Space è un’app open source per Windows che fa usare il PC agli agenti dei tuoi account. L’app è gratuita; piani e limiti sono quelli di ogni fornitore. Progetto indipendente, non affiliato a OpenAI, Anthropic o Google.
+Open Space è un’app Windows x64 per lavorare sul PC con Google Antigravity, OpenAI Codex e Claude Code. L’interfaccia è scritta in XAML e C# con WinUI 3 e .NET 10. Gli agenti usano le CLI ufficiali e un server MCP locale con 14 strumenti.
 
-Open Space collega i programmi ufficiali non modificati di **Google (Antigravity / `agy acp`)**, **ChatGPT (`codex app-server`)** e **Claude (Claude Code / `claude`, con gate di conformità Anthropic)** e fornisce loro un server MCP sicuro per vedere lo schermo (solo quando l'utente lo permette) e usare mouse, tastiera e finestre Windows.
+[Scarica per Windows](https://github.com/giorgiopennisi/open-space/releases/latest) · [Novità della 2.0](docs/releases/v2.0.0.md) · [Guida in italiano e inglese](docs/USER_GUIDE.md)
 
-## Cosa fa la versione 1.0
+> [!WARNING]
+> **Accesso completo è attivo al primo avvio, anche dopo l’aggiornamento dalla 1.x.** Quando invii un’attività, l’agente può modificare file ed eseguire comandi senza conferma con i diritti del tuo utente Windows. Può anche richiedere immagini della vista selezionata. Per usare le conferme scegli **Accesso e limiti → Supervisionata** prima di inviare la prima richiesta. Per escludere le catture MCP disattiva la lettura su richiesta in **Schermo**.
 
-1. **Collegare un account senza chiavi API** — avvia il programma ufficiale del fornitore e non copia né riutilizza mai token.
-2. **Accettare richieste scritte o a voce** — dettatura, correzioni mentre l'agente lavora e stop vocale.
-3. **Vedere lo schermo solo con permesso esplicito** — cattura di schermo o finestra con `Windows.Graphics.Capture` e indicatore sempre visibile durante la cattura.
-4. **Aprire app, cliccare, scrivere e scorrere** — tramite `SendInput` e `UI Automation`, restituendo una nuova schermata dopo ogni azione.
-5. **Chiedere conferma e fermarsi subito** — modalità supervisionata di default, elenco di app vietate (password manager, app bancarie, terminali), blocco UAC/finestre amministratore, limite di passi, pulsante Stop e scorciatoia globale (`Ctrl+Alt+S`).
+## Funzioni
 
-## Account supportati
+- **Chat nativa** con tema di sistema, chiaro o scuro, barra laterale adattiva, bozze rapide, copia dei messaggi e modello preferito per provider.
+- **Controllo del PC** con mouse, tastiera, apertura di programmi e lettura dell’interfaccia. La cattura su richiesta evita di inviare automaticamente un’immagine dopo ogni azione.
+- **Voce e tastiera** con dettatura, correzioni durante il compito, Invio per inviare, Maiusc+Invio per andare a capo e Ctrl+N per avviare una nuova sessione.
+- **Controlli** con STOP, Ctrl+Alt+S, registro ricercabile, esportazione Markdown ed esclusioni per gli strumenti MCP. I comandi nativi dei provider possono agire fuori dai limiti MCP. Vedi [sicurezza](SECURITY.md) e [privacy](docs/PRIVACY.md).
 
-| Account | Programma ufficiale | Note |
+## Account
+
+| Provider | Programma ufficiale | Accesso |
 |---|---|---|
-| **Google** | Antigravity (`agy acp`) | Piano gratuito disponibile con quota settimanale. Modello predefinito: **Helium** (mostra anche i modelli offerti da `agy`, es. Hydrogen). Login via `agy acp --login` con codice incollato in app. |
-| **ChatGPT** | Codex (`codex app-server`) | Interfaccia JSON-RPC stdio per client di terzi. Verifica lo stato del piano gratuito direttamente sul tuo account. |
-| **Claude** | Claude Code (`claude`) | Richiede almeno Claude Pro e usa esclusivamente il programma ufficiale non modificato. **Nessun login Claude.ai proprio**: abilitabile solo dopo verifica di conformità con Anthropic. |
+| Google | Antigravity, `agy acp` | Usa l’account già collegato oppure scegli **Accedi con Google**. |
+| OpenAI | `codex app-server` | Usa l’accesso esistente oppure **Accedi con ChatGPT**. |
+| Anthropic | Claude Code, `claude` | Accedi nel programma ufficiale con `claude auth login`, poi verifica lo stato in **Account**. |
+
+L’app è gratuita e indipendente da Google, OpenAI e Anthropic. Ogni fornitore gestisce autenticazione, piani, quote e restrizioni. Open Space non incorpora browser e non legge gli archivi delle credenziali.
 
 ## Architettura
 
@@ -28,7 +32,7 @@ open-space/
 │   ├── OpenSpace.App/        # Interfaccia WinUI 3 (.NET 10): chat, login, schermo, conferme, voce, it/en
 │   ├── OpenSpace.Providers/  # Google (agy acp), ChatGPT (codex app-server), Claude (claude CLI)
 │   ├── OpenSpace.Mcp/        # Server MCP stdio: schermo, UI Automation, mouse, tastiera (anche per T3 Code)
-│   └── OpenSpace.Safety/     # Policy supervisionata, conferme, blocklist app, anti-UAC, anti-injection, log
+│   └── OpenSpace.Safety/     # Accesso, conferme, blocklist app, anti-UAC, anti-injection, log
 ├── tests/
 │   └── OpenSpace.Tests/      # Test automatici xUnit (safety, MCP, provider, injection, localizzazione)
 ├── docs/                     # Guida utente, privacy, conformità, integrazione T3 Code, roadmap, release
@@ -77,4 +81,4 @@ dotnet run --project src/OpenSpace.App/OpenSpace.App.csproj -c Release -r win-x6
 
 Distribuito con licenza **Apache 2.0** (vedi [LICENSE](LICENSE)). In caso di fork di T3 Code va invece conservata la licenza **MIT** di T3 Code.
 
-> **Nota sulla sicurezza**: non committare mai token o file di accesso. Attiva il **secret scanning** e la **push protection** su GitHub. Non eseguire Open Space come amministratore; per le prime prove usa una macchina virtuale.
+Per le prime prove usa una macchina virtuale isolata. Esegui Open Space come utente standard e tieni dati sensibili e segreti fuori dal progetto.

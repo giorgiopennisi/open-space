@@ -7,7 +7,7 @@ Grazie per il tuo interesse nel contribuire a **Open Space**!
 1. **Solo programmi ufficiali dei fornitori**: Open Space avvia esclusivamente gli eseguibili ufficiali non modificati (`agy acp`, `codex app-server`, `claude`). Non aggiungere codice che estrae, copia, salva o riutilizza token OAuth o file di credenziali.
 2. **Sicurezza per impostazione predefinita**: tutte le nuove azioni di automazione del PC devono passare attraverso `OpenSpace.Safety` e richiedere conferma in modalità supervisionata (`Supervised`).
 3. **Nessuna elevazione**: non richiedere `requireAdministrator` nel manifest e non aggirare i blocchi UAC o delle finestre elevate.
-4. **Conformità Anthropic/Claude**: non implementare un login Claude.ai personalizzato. Qualsiasi integrazione con Claude Code deve usare il programma ufficiale non modificato e rispettare il gate di conformità documentato in `docs/ARCHITECTURE_AND_COMPLIANCE.md`.
+4. Usa esclusivamente il login di Claude Code ufficiale e limita le opzioni di accesso alla sessione avviata dall’app. Mantieni aggiornata la [matrice dei provider](docs/ARCHITECTURE_AND_COMPLIANCE.md).
 5. **Segreti**: non committare mai token, credenziali, file `.env`, schermate reali con dati personali o log `.jsonl`.
 
 ## Requisiti locali

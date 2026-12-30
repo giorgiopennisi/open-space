@@ -74,6 +74,7 @@ public sealed record McpServerOptions
     public string? StepCounterName { get; init; }
     public int MaxSteps { get; init; } = 20;
     public bool ScreenCaptureEnabled { get; init; } = false;
+    public bool CaptureOnDemand { get; init; }
     public int? AllowedMonitorIndex { get; init; }
     public string? AllowedDisplayName { get; init; }
     public long? AllowedWindowHwnd { get; init; }

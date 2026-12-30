@@ -9,6 +9,16 @@ namespace OpenSpace.Providers.Common;
 /// </summary>
 public static partial class ProtocolParsers
 {
+    public static bool IsClaudeSignedIn(string output)
+    {
+        try
+        {
+            return JsonNode.Parse(output) is JsonObject status &&
+                status["loggedIn"] is JsonValue flag && flag.TryGetValue<bool>(out var signedIn) && signedIn;
+        }
+        catch (System.Text.Json.JsonException) { return false; }
+    }
+
     public static string? ExtractFirstHttpsUrl(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
@@ -41,7 +51,8 @@ public static partial class ProtocolParsers
                     continue;
 
                 var isDefault = id.Contains("helium", StringComparison.OrdinalIgnoreCase);
-                results.Add(new AgentModelInfo(id, cleaned, isDefault));
+                var name = cleaned.Split('\t', 2, StringSplitOptions.TrimEntries).Last();
+                results.Add(new AgentModelInfo(id, name.Length == 0 ? id : name, isDefault));
             }
         }
 

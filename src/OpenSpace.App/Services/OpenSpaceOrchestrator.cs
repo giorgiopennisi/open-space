@@ -58,7 +58,7 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
         {
             [ProviderKind.GoogleAntigravity] = new GoogleAntigravityProvider(),
             [ProviderKind.CodexAppServer] = new CodexAppServerProvider(),
-            [ProviderKind.ClaudeCode] = new ClaudeCodeProvider { ComplianceAcknowledged = settings.AnthropicComplianceAcknowledged }
+            [ProviderKind.ClaudeCode] = new ClaudeCodeProvider()
         };
 
         foreach (var p in _providers.Values)
@@ -91,9 +91,6 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
             _sessionLock.Release();
         }
     }
-
-    public void SetClaudeCompliance(bool acknowledged) =>
-        ((ClaudeCodeProvider)_providers[ProviderKind.ClaudeCode]).ComplianceAcknowledged = acknowledged;
 
     public string? FindMcpExecutablePath()
     {
@@ -138,18 +135,23 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
 
         var args = new List<string>
         {
-            "--mode", settings.SafetyMode == SafetyMode.Guided ? "guided" : "supervised",
+            "--mode", settings.SafetyMode switch
+            {
+                SafetyMode.FullAccess => "full",
+                SafetyMode.Guided => "guided",
+                _ => "supervised"
+            },
             "--approval-pipe", ApprovalPipeName,
             "--stop-event", StopEventName,
             "--step-counter", StepCounterName,
             "--max-steps", settings.MaxSteps.ToString(),
-            "--capture-mode", captureEnabled ? "enabled" : "disabled",
+            "--capture-mode", captureEnabled ? "enabled" : OnDemand(settings, selectedTarget) ? "on-demand" : "disabled",
             "--language", settings.Language,
             "--provider", _activeKind.ToString(),
             "--log-file", ActionLog.FilePath
         };
 
-        if (captureEnabled && selectedTarget is not null)
+        if ((captureEnabled || OnDemand(settings, selectedTarget)) && selectedTarget is not null)
         {
             if (selectedTarget.IsWindow && selectedTarget.WindowHwnd.HasValue)
             {
@@ -182,6 +184,9 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
         return new McpServerLaunchConfig("open-space", exe, args);
     }
 
+    public static bool OnDemand(AppSettings settings, CaptureTargetChoice? target) =>
+        settings.SafetyMode == SafetyMode.FullAccess && settings.ScreenOnDemand && target is { IsBlocked: false };
+
     public async Task EnsureSessionAsync(
         AppSettings settings,
         string? modelId,
@@ -200,7 +205,7 @@ public sealed class OpenSpaceOrchestrator : IAsyncDisposable
             WorkingDirectory = settings.WorkingDirectory,
             ModelId = modelId,
             DisableTelemetry = settings.DisableAgyTelemetry,
-            AnthropicComplianceAcknowledged = settings.AnthropicComplianceAcknowledged,
+            AccessMode = settings.SafetyMode,
             McpServer = mcpConfig
         };
 

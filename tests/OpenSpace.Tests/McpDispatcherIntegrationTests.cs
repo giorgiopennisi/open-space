@@ -60,6 +60,32 @@ public sealed class McpDispatcherIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FullAccess_VerifiesTheTurnWithoutAnActionDialog(bool active)
+    {
+        var win = new WindowTargetInfo(100, "Notepad", "notepad", null, "Notepad", 0, 0, 800, 600, false, false, null);
+        var input = new FakeInput();
+        var host = new StaticApprover(active);
+        var safety = new SafetyEngine(elevationDetector: new FakeElevationDetector()) { Mode = SafetyMode.FullAccess };
+        var log = new JsonlActionLog(Path.GetTempFileName());
+        var dispatcher = new McpToolDispatcher(new FakeCapture(win), input, new FakeUia("OK"), safety, host, log,
+            new McpServerOptions { ScreenCaptureEnabled = true, CaptureOnDemand = true, Mode = SafetyMode.FullAccess });
+
+        var result = await dispatcher.CallToolAsync("click", new JsonObject { ["x"] = 20, ["y"] = 30 }, CancellationToken.None);
+        Assert.Equal(!active, result.IsError);
+        Assert.Equal(1, host.Calls);
+        Assert.Equal("active_turn", host.LastRequest!.Action);
+        Assert.Equal("click", host.LastRequest.TargetDescription);
+        Assert.Equal(active ? 1 : 0, input.Executed.Count);
+        Assert.DoesNotContain(result.Content, c => c.Type == "image");
+        if (active) Assert.Equal("automatic", Assert.Single(log.GetRecent()).Decision);
+        var capture = await dispatcher.CallToolAsync("capture_screen", null, CancellationToken.None);
+        Assert.Equal(active, capture.Content.Any(c => c.Type == "image"));
+        Assert.Equal("capture_screen", host.LastRequest.TargetDescription);
+    }
+
     [Fact]
     public async Task CaptureScreenReturnsPngImage_OnlyWhenEnabled()
     {

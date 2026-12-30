@@ -1,6 +1,10 @@
 # Roadmap a fasi (0–7), rischi e verifica nome
 
-## Stato delle fasi
+## Novità della 2.0
+
+Il desktop parte con **Accesso completo** e lettura dello schermo su richiesta. I limiti MCP non governano i comandi nativi dei provider. Vedi la [guida aggiornata](USER_GUIDE.md) prima di inviare attività.
+
+## Storico delle fasi fino alla versione 1.0
 
 - [x] **Fase 0 — Fattibilità**: server MCP minimo (`capture_screen`, `click`, immagine PNG restituita), integrazione documentata per T3 Code e architettura modulare completata. *(Prova manuale finale: eseguire in VM con account Google gratuito / Helium).*
 - [x] **Fase 1 — Accesso Google (v0.1)**: finestra chat WinUI 3, rilevamento/installazione guidata `agy`, flusso `agy acp --login` con codice incollato e inviato su `stdin`, conversazione ACP JSON-RPC e selezione modello (default **Helium**, dinamico per **Hydrogen**).
@@ -15,9 +19,9 @@
 
 | Rischio | Mitigazione implementata |
 |---|---|
-| Clic imprecisi o immagini non lette | `get_ui_tree` + ritorno automatico schermata dopo ogni azione + risoluzione fisica/logica DPI documentata + test Fase 0 in `docs/T3_CODE_INTEGRATION.md`. |
-| La quota gratuita finisce presto | Limite di passi configurabile (default 20), contatore passi/token/consumo visibile in alto nella chat. |
-| Regole dei fornitori che cambiano | Solo eseguibili ufficiali non modificati; gate di conformità esplicito per Claude Code; verifica termini a ogni release in `.github/workflows/release.yml`. |
+| Clic imprecisi o immagini non lette | `get_ui_tree` + cattura su richiesta o dopo ogni azione + risoluzione fisica/logica DPI documentata + test Fase 0 in `docs/T3_CODE_INTEGRATION.md`. |
+| La quota gratuita finisce presto | Limite di passi configurabile (default 20), contatori nella barra laterale estesa. |
+| Regole dei fornitori che cambiano | Programmi ufficiali installati separatamente e verifica dei termini applicabili. |
 | Finestre amministratore o avvisi UAC | Rilevamento `TokenElevation` + processo `consent.exe` + verifica integrità di Open Space; arresto immediato e passaggio controllo all'utente. |
 | Nome "Open Space" già usato | **Verifica effettuata il 28/12/2026** (vedi sotto). |
 

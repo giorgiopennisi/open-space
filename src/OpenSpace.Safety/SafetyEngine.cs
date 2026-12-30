@@ -135,8 +135,18 @@ public sealed class SafetyEngine
         // 11. Compute risk level for mutating actions & native agent approvals.
         var risk = ComputeRisk(request);
 
-        // 12. In Supervised mode (default), EVERY mutating action and EVERY native agent approval requires confirmation.
-        if (Mode == SafetyMode.Supervised)
+        // Full access is bound to the host's active turn. Keep hard stops and never ask for a dialog.
+        if (Mode == SafetyMode.FullAccess)
+        {
+            if (request.ContainsSuspiciousScreenText)
+                return SafetyDecision.Deny("suspicious_screen",
+                    "Azione sospesa per istruzioni sospette sullo schermo.",
+                    "Action blocked after suspicious instructions on screen.", RiskLevel.High);
+            return SafetyDecision.Allow("full_access", "Accesso completo.", "Full access.", risk);
+        }
+
+        // Unknown modes fall back to supervision.
+        if (Mode != SafetyMode.Guided)
         {
             var warningIt = request.ContainsSuspiciousScreenText
                 ? " Attenzione: testo sospetto rilevato sullo schermo (possibile prompt injection)."
@@ -167,7 +177,7 @@ public sealed class SafetyEngine
         return SafetyDecision.Allow("guided_low_risk", "Azione a basso rischio consentita in modalità guidata.", "Low-risk action allowed in guided mode.", risk);
     }
 
-    private static RiskLevel ComputeRisk(ActionRequest request)
+    public static RiskLevel ComputeRisk(ActionRequest request)
     {
         if (request.ContainsSuspiciousScreenText)
             return RiskLevel.High;
