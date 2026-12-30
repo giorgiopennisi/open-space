@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.9.0.schema.json
 PackageIdentifier: OpenSpace.OpenSpace
-PackageVersion: 1.0.2
+PackageVersion: 2.0.0
 PackageLocale: it-IT
 Publisher: Open Space Contributors
 PackageName: Open Space
 License: Apache-2.0
-ShortDescription: App Windows gratuita e open source che permette agli agenti ufficiali dei tuoi account Google, ChatGPT o Claude di usare il PC in modo supervisionato.
-Description: Open Space avvia il programma ufficiale non modificato di ogni fornitore (agy acp, codex app-server o Claude Code) senza chiavi API e fornisce un server MCP supervisionato per schermo, mouse, tastiera e UI Automation.
+ShortDescription: App Windows nativa con Google Antigravity, OpenAI Codex e Claude Code per controllare il PC.
+Description: Open Space 2 usa le CLI ufficiali e un server MCP locale. Accesso completo è attivo al primo avvio, anche dopo un aggiornamento. Gli agenti possono eseguire comandi e modificare file senza conferma e richiedere la vista selezionata durante il compito.
 ManifestType: locale
 ManifestVersion: 1.9.0

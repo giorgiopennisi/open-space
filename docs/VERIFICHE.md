@@ -8,6 +8,8 @@
 - Controlli WinUI in italiano e inglese, temi chiaro e scuro, layout esteso e compatto, stato degli account, bozze, Ctrl+N, filtro del registro e scorciatoia STOP a riposo. Per la prova compatta è stata usata una build con dimensione iniziale e preferenze di test isolate.
 - I test MCP con periferiche simulate controllano che il server sia inattivo senza un turno desktop, che la lettura su richiesta non alleghi immagini ai clic e che un’acquisizione esplicita riceva il PNG. La modalità supervisionata del server standalone resta coperta.
 
+La [CI Windows](https://github.com/giorgiopennisi/open-space/actions/runs/52778202758) e il [workflow di pubblicazione](https://github.com/giorgiopennisi/open-space/actions/runs/52778668235) sono passati sul commit `c5666ca`. Il workflow ha verificato l’archivio portatile, installato il pacchetto, controllato i 14 strumenti del server MCP installato e disinstallato l’app. Nella [release 2.0.0](https://github.com/giorgiopennisi/open-space/releases/tag/v2.0.0) le impronte SHA-256 dei pacchetti riportate da GitHub corrispondono a `SHA256SUMS.txt`. Installer senza firma Authenticode. I quattro manifest in `winget/` hanno superato la validazione locale.
+
 ## Versione 1.0.2
 
 Il 30 dicembre 2026 è stata provata la `v1.0.1` installata con l'account Google Antigravity già collegato (`agy 1.6.6`). L'agente ha richiesto il consenso per `open_app` su `notepad.exe`. Dopo le conferme, il registro MCP ha riportato `approved` e `ok`, il contatore è passato da 0 a 1 e Blocco note si è aperto. La cattura è rimasta spenta durante la prova.
