@@ -33,7 +33,7 @@ open-space/
 │   └── OpenSpace.Tests/      # Test automatici xUnit (safety, MCP, provider, injection, localizzazione)
 ├── docs/                     # Guida utente, privacy, conformità, integrazione T3 Code, roadmap, release
 ├── installer/                # Script Inno Setup e build/firma release
-├── winget/                   # Manifest winget da completare con URL e hash della release
+├── winget/                   # Manifest winget della release pubblicata
 ├── .github/workflows/        # CI e release automation
 ├── LICENSE                   # Apache 2.0
 ├── CONTRIBUTING.md

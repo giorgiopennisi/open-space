@@ -11,6 +11,8 @@ Collaudo del 30 dicembre 2026 su Windows x64 con .NET SDK `10.0.405`.
 
 Il collaudo operativo ha usato una finestra locale e un gestore di approvazione dedicato al test. L'accesso e i turni con account reali dei provider restano da collaudare.
 
+Su GitHub Actions sono passati la build e i test CI, il controllo dell'archivio portatile e il test di installazione, avvio del server MCP e disinstallazione. I checksum corrispondono agli asset pubblicati. L'installer è senza firma Authenticode. [CI](https://github.com/giorgiopennisi/open-space/actions/runs/52716948249) · [Workflow Release](https://github.com/giorgiopennisi/open-space/actions/runs/52717317783) · [Release v1.0.1](https://github.com/giorgiopennisi/open-space/releases/tag/v1.0.1)
+
 ## Verifiche iniziali
 
 Verifiche ripetute su Windows x64 il 28 dicembre 2026 con .NET SDK `10.0.405`. Il [PDF di progetto](Open%20Space%20progetto%20a%20fasi.pdf) descrive le fasi 0–7 e i rispettivi criteri di collaudo.

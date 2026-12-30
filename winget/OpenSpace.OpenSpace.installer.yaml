@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 PackageIdentifier: OpenSpace.OpenSpace
-PackageVersion: 1.0.0
+PackageVersion: 1.0.1
 Platform:
   - Windows.Desktop
 MinimumOSVersion: 10.0.19041.0
@@ -11,10 +11,10 @@ InstallModes:
   - silent
   - silentWithProgress
 UpgradeBehavior: install
-ReleaseDate: 2026-12-28
+ReleaseDate: 2026-12-30
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/giorgiopennisi/open-space/releases/download/v1.0.0/OpenSpace-Setup-1.0.0-x64.exe
-    InstallerSha256: 02CECA8C366611D1A38A47809B77CE275AA3823D8114F7E20050340BCFE02B97
+    InstallerUrl: https://github.com/giorgiopennisi/open-space/releases/download/v1.0.1/OpenSpace-Setup-1.0.1-x64.exe
+    InstallerSha256: 069A9C0FFF02100D7B4B4F69BB08B812720C76AA28465CE93D37C7383C386F85
 ManifestType: installer
 ManifestVersion: 1.9.0
