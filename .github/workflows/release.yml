@@ -223,7 +223,7 @@ jobs:
 
       - name: Upload test packages (manual run only)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenSpace-test-packages
           path: |
