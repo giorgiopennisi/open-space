@@ -6,6 +6,8 @@ Il 30 dicembre 2026 è stata provata la `v1.0.1` installata con l'account Google
 
 Il collaudo ha rilevato che i selettori Sicurezza e Provider potevano apparire vuoti all'avvio, anche con una modalità e un provider attivi. La `v1.0.2` rende visibili entrambe le selezioni e aggiorna le etichette delle modalità al cambio di lingua.
 
+Le due selezioni sono state verificate visivamente sulla build di collaudo. Sono passati 72 test xUnit, la verifica dell'archivio portatile e il test di installazione, avvio di MCP e disinstallazione. I checksum corrispondono agli asset pubblicati. [CI](https://github.com/giorgiopennisi/open-space/actions/runs/52720941989) · [Workflow Release](https://github.com/giorgiopennisi/open-space/actions/runs/52721315261) · [Release v1.0.2](https://github.com/giorgiopennisi/open-space/releases/tag/v1.0.2)
+
 ## Versione 1.0.1
 
 Collaudo del 30 dicembre 2026 su Windows x64 con .NET SDK `10.0.405`.
