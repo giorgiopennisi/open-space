@@ -110,15 +110,6 @@ public sealed partial class MainWindow : Window
         TopProviderCombo.SelectedValuePath = "Kind";
         TopProviderCombo.SelectedValue = _settings.PreferredProvider;
 
-        SafetyModeCombo.ItemsSource = new[]
-        {
-            new { Mode = SafetyMode.Supervised, Label = AppLocalizer.Get("lbl.mode_supervised", _settings.Language) },
-            new { Mode = SafetyMode.Guided, Label = AppLocalizer.Get("lbl.mode_guided", _settings.Language) }
-        };
-        SafetyModeCombo.DisplayMemberPath = "Label";
-        SafetyModeCombo.SelectedValuePath = "Mode";
-        SafetyModeCombo.SelectedValue = _settings.SafetyMode;
-
         MaxStepsBox.Value = _settings.MaxSteps;
         DisableAgyTelemetrySwitch.IsOn = _settings.DisableAgyTelemetry;
         ClaudeComplianceCheckBox.IsChecked = _settings.AnthropicComplianceAcknowledged;
@@ -165,6 +156,10 @@ public sealed partial class MainWindow : Window
         AdminWarningBar.Message = AppLocalizer.Get("lbl.admin_warning", l);
         ScreenStatusText.Text = _isCaptureEnabled ? AppLocalizer.Get("lbl.capture_active", l) : AppLocalizer.Get("lbl.capture_off", l);
         SafetyModeLabel.Text = AppLocalizer.Get("lbl.mode", l);
+        SafetyModeCombo.SelectedItem = null;
+        SupervisedSafetyOption.Content = AppLocalizer.Get("lbl.mode_supervised", l);
+        GuidedSafetyOption.Content = AppLocalizer.Get("lbl.mode_guided", l);
+        SafetyModeCombo.SelectedItem = _settings.SafetyMode == SafetyMode.Guided ? GuidedSafetyOption : SupervisedSafetyOption;
         MaxStepsBox.Header = AppLocalizer.Get("lbl.max_steps", l);
         BlockedAppsLabel.Text = AppLocalizer.Get("lbl.blocked_apps", l);
         VmTipText.Text = AppLocalizer.Get("lbl.vm_tip", l);
@@ -846,7 +841,10 @@ public sealed partial class MainWindow : Window
 
     private async void SafetyModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_isInitializing || SafetyModeCombo.SelectedValue is not SafetyMode mode)
+        if (_isInitializing || SafetyModeCombo.SelectedItem is not ComboBoxItem selected)
+            return;
+        var mode = selected == GuidedSafetyOption ? SafetyMode.Guided : SafetyMode.Supervised;
+        if (mode == _settings.SafetyMode)
             return;
         _settings.SafetyMode = mode;
         _orchestrator.Safety.Mode = mode;

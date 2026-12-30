@@ -278,7 +278,10 @@
                                 <TextBlock x:Name="ElevationStatusText" FontWeight="SemiBold" />
                                 <TextBlock x:Name="VmTipText" Opacity="0.8" TextWrapping="Wrap" />
                                 <TextBlock x:Name="SafetyModeLabel" Text="Modalità sicurezza" FontWeight="SemiBold" />
-                                <ComboBox x:Name="SafetyModeCombo" MinWidth="300" SelectionChanged="SafetyModeCombo_SelectionChanged" />
+                                <ComboBox x:Name="SafetyModeCombo" MinWidth="300" SelectionChanged="SafetyModeCombo_SelectionChanged">
+                                    <ComboBoxItem x:Name="SupervisedSafetyOption" />
+                                    <ComboBoxItem x:Name="GuidedSafetyOption" />
+                                </ComboBox>
                                 <NumberBox
                                     x:Name="MaxStepsBox"
                                     Header="Limite massimo di passi"

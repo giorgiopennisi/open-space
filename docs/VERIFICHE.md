@@ -1,5 +1,11 @@
 # Verifiche di Open Space
 
+## Versione 1.0.2
+
+Il 30 dicembre 2026 è stata provata la `v1.0.1` installata con l'account Google Antigravity già collegato (`agy 1.6.6`). L'agente ha richiesto il consenso per `open_app` su `notepad.exe`. Dopo le conferme, il registro MCP ha riportato `approved` e `ok`, il contatore è passato da 0 a 1 e Blocco note si è aperto. La cattura è rimasta spenta durante la prova.
+
+Il collaudo ha rilevato che il selettore Sicurezza poteva apparire vuoto anche quando la modalità supervisionata era effettiva. La `v1.0.2` rende visibile la selezione iniziale e aggiorna le etichette al cambio di lingua.
+
 ## Versione 1.0.1
 
 Collaudo del 30 dicembre 2026 su Windows x64 con .NET SDK `10.0.405`.
